@@ -13,7 +13,14 @@
 </head>
 <body>
 
-<div id="map" aria-label="에코시티 지도"></div>
+<!-- 회전 스테이지: 지도보다 대각선(hypot) 이상 큰 정사각형을 뷰포트 중심에 두고 rotate → 회전해도 모서리에 빈 공간이 생기지 않음 -->
+<div id="mapViewport" class="map-viewport">
+  <div id="mapStage" class="map-stage">
+    <div id="map" aria-label="에코시티 지도"></div>
+  </div>
+</div>
+<!-- 카카오맵 스케일·로고 컨트롤을 회전 레이어 밖에 고정해 두는 자리 -->
+<div id="mapChrome" class="map-chrome"></div>
 
 <!-- ─────────── 상단 바: 브랜드 · 정보 · 로그인 + 필터 칩 ─────────── -->
 <header id="topbar" class="topbar">
@@ -53,8 +60,11 @@
     <li><i class="ip-dot amber" aria-hidden="true"></i><span>전북 공식 2021 + OSM 보완</span></li>
     <li><i class="ip-dot slate" aria-hidden="true"></i><span>실시간 API 미연동 · 신호 초는 실측 전 예시값</span></li>
     <li><i class="ip-dot green" aria-hidden="true"></i><span>현장 실측으로 보정하면 이웃과 실시간 공유</span></li>
+    <li><i class="ip-dot blue" aria-hidden="true"></i><span>두 손가락 비틀기(모바일) · Shift+드래그(PC)로 지도를 360° 돌려 볼 수 있고, 나침반을 누르면 정북으로 돌아와요</span></li>
+    <li><i class="ip-dot slate" aria-hidden="true"></i><span>카카오맵 타일 특성상 회전 시 도로·건물명은 지도와 함께 돌아갑니다(마커·숫자는 정방향 유지).</span></li>
   </ul>
   <p class="ip-note">예시 주기는 초록 30초 · 빨강 75초예요. 지도에서 마커를 눌러 실측하면 <b>실측 완료</b>로 바뀌고 마커에 색이 들어옵니다.</p>
+  <p class="ip-report"><b>신고·문의</b> 부적절한 닉네임이나 잘못된 입력(오입력)이 보이면 해당 닉네임·위치를 적어 운영자에게 알려 주세요.</p>
   <p class="ip-attrib">데이터: 전북특별자치도 횡단보도·신호등 현황(2021-09-30 · 2021-10-30, 공공저작물 출처표시·상업적 이용금지) · OSM 보완 © OpenStreetMap contributors · 지도 © Kakao</p>
 </div>
 
@@ -66,6 +76,24 @@
     </button>
     <button type="button" id="zoomOut" class="mc-btn" aria-label="축소" title="축소">
       <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5.5 12h13"/></svg>
+    </button>
+  </div>
+  <button type="button" id="rotBtn" class="mc-btn mc-rail mc-compass" aria-label="나침반 · 정북 방향 · 탭하면 정북 복귀" aria-pressed="false" title="나침반 — 탭하면 정북으로 (두 손가락 비틀기 · Shift+드래그로 회전)">
+    <svg class="cmp" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      <circle cx="12" cy="12" r="9.4" fill="none" stroke="currentColor" stroke-width="1.3" opacity=".26"/>
+      <g class="cmp-needle">
+        <path class="cmp-north" d="M12 3.9 14.7 12 12 10.5 9.3 12Z"/>
+        <path class="cmp-south" d="M12 20.1 14.7 12 12 13.5 9.3 12Z"/>
+      </g>
+      <circle cx="12" cy="12" r="1.35" fill="currentColor"/>
+    </svg>
+  </button>
+  <div class="mc-group mc-rot" role="group" aria-label="지도 회전">
+    <button type="button" id="rotLeft" class="mc-btn" aria-label="반시계 방향으로 30도 회전" title="왼쪽으로 30° 회전 (Shift+드래그)">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 4.6v5h5"/><path d="M4.7 15.1a8.3 8.3 0 1 0 1.35-9.2L3.6 9.6"/></svg>
+    </button>
+    <button type="button" id="rotRight" class="mc-btn" aria-label="시계 방향으로 30도 회전" title="오른쪽으로 30° 회전 (Shift+드래그)">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.4 4.6v5h-5"/><path d="M19.3 15.1a8.3 8.3 0 1 1-1.35-9.2L20.4 9.6"/></svg>
     </button>
   </div>
   <button type="button" id="mapTypeBtn" class="mc-btn mc-rail" aria-pressed="false" aria-label="스카이뷰로 전환" title="일반 지도 ↔ 스카이뷰">
@@ -86,7 +114,7 @@
 
 <!-- ─────────── 오른쪽 가장자리: 신호 조정 핸들 + 드로어 ─────────── -->
 <button type="button" id="drawerTab" class="drawer-tab" aria-controls="drawer" aria-expanded="false" aria-label="신호 조정 열기">
-  <svg class="dt-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9.2" cy="7" r="2.2" fill="#fff"/><circle cx="15" cy="12" r="2.2" fill="#fff"/><circle cx="11" cy="17" r="2.2" fill="#fff"/></svg>
+  <svg class="dt-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6.5h16M4 12h16M4 17.5h16"/><circle cx="9" cy="6.5" r="1.9" fill="#fff"/><circle cx="15.5" cy="12" r="1.9" fill="#fff"/><circle cx="10.5" cy="17.5" r="1.9" fill="#fff"/></svg>
   <span class="dt-txt">조정</span>
 </button>
 <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>

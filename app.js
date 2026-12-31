@@ -29,14 +29,16 @@
       border: '1.5px solid rgba(255,255,255,.95)',
       boxShadow: '0 1px 2px rgba(15,23,42,.18), 0 3px 8px rgba(15,23,42,.16)',
       backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
-      boxSizing: 'border-box'
+      boxSizing: 'border-box',
+      // 지도를 회전해도 클러스터 숫자는 항상 정방향 유지
+      transform: 'rotate(var(--map-rot, 0deg))'
     };
   }
   var CLUSTER_STYLES = [
-    clusterStyle(28, 11.5, 600, 'rgba(15,23,42,.78)'),
-    clusterStyle(30, 12, 600, 'rgba(15,23,42,.80)'),
-    clusterStyle(33, 12.5, 600, 'rgba(15,23,42,.84)'),
-    clusterStyle(36, 13, 700, 'rgba(15,23,42,.88)')
+    clusterStyle(26, 11, 600, 'rgba(15,23,42,.72)'),
+    clusterStyle(28, 11.5, 600, 'rgba(15,23,42,.75)'),
+    clusterStyle(31, 12, 600, 'rgba(15,23,42,.78)'),
+    clusterStyle(34, 12.5, 700, 'rgba(15,23,42,.82)')
   ];
 
   /* ─────────── 유틸 ─────────── */
@@ -94,6 +96,9 @@
   var activeMarkers = [];  // 현재 클러스터러에 올라간 kakao Marker 목록
   var imgCache = {};
   var map = null, clusterer = null, mapReady = false;
+  /* 지도 회전 상태 (커스텀 회전 스테이지) */
+  var rotDeg = 0, rotAnimId = 0, rotDraggable = null, lastDragEndAt = 0;
+  var stageEl = null, viewEl = null, touchPan = null, twistState = null, mouseDrag = null;
   var selectedId = null;
   var sheetOpen = false, focusOpen = false, drawerOpen = false;
   var lastPos = null, tracking = false, geoWatchId = null, meOverlay = null;
@@ -1661,6 +1666,25 @@
     if (low.indexOf('signups not allowed') !== -1 || low.indexOf('signup is disabled') !== -1) return '지금은 회원가입이 잠겨 있어요. 잠시 후 다시 시도해 주세요.';
     return '문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
   }
+  /* ── 닉네임 기본 금칙어 (클라이언트 1차 점검) ── */
+  var NICK_BANNED = [
+    '시발', '씨발', '씨빨', '시빨', '개새끼', '새끼', '병신', '미친놈', '미친년', '좆', '자지', '보지', '느금마', '니미', '엿먹', '창녀', '걸레', '개년', '호로',
+    'ㅅㅂ', 'ㅆㅂ', 'ㅂㅅ', 'ㅈㄴ',
+    'fuck', 'shit', 'bitch', 'cunt', 'asshole', 'nigger', 'faggot',
+    '관리자', '운영자', '운영팀', 'admin', 'administrator', 'moderator'
+  ];
+  function nickNormalize(s) {
+    return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣ㄱ-ㅎㅏ-ㅣ]/g, '');
+  }
+  function nickLooksBlocked(nick) {
+    var raw = String(nick || '').toLowerCase();
+    var flat = nickNormalize(raw).replace(/(.)\1+/g, '$1');  // 씨이발·ㅅㅣ발 같은 늘임표 축약
+    for (var i = 0; i < NICK_BANNED.length; i++) {
+      var w = NICK_BANNED[i];
+      if (raw.indexOf(w) !== -1 || flat.indexOf(w) !== -1) return true;
+    }
+    return false;
+  }
   function submitLogin(ev) {
     if (ev) ev.preventDefault();
     if (authBusy || !sb) return;
@@ -1685,6 +1709,11 @@
         return;
       }
       if (nick.length > 12) { showLoginMsg('err', '닉네임은 12자까지 쓸 수 있어요.'); return; }
+      if (nickLooksBlocked(nick)) {
+        showLoginMsg('err', '사용할 수 없는 닉네임이에요. 다른 닉네임을 정해 주세요.');
+        try { $('lmNick').focus(); } catch (e) {}
+        return;
+      }
       if (nick.indexOf('@') !== -1 || /\d{3}-?\d{3,4}-?\d{4}/.test(nick)) {
         showLoginMsg('err', '닉네임에는 이메일·전화번호 같은 개인정보를 넣지 말아 주세요.');
         return;
@@ -1712,7 +1741,7 @@
         if (fn) setTimeout(fn, 30);
       } else if (up) {
         $('lmPw').value = '';
-        showLoginMsg('ok', '가입 확인 메일을 ' + email + '로 보냈어요. 지금 보낸 메일의 인증 링크를 누르시면 이 화면으로 돌아와 ‘인증 완료’ 안내가 떠요! 1분 넘게 안 보이면 스팸함도 확인해 주세요.');
+        showLoginMsg('ok', '가입 확인 메일을 ' + email + '로 보냈어요. 지금 보낸 메일의 인증 링크를 누르시면 이 화면으로 돌아와 ‘인증 완료’ 안내가 떠요! 사람이 몰리면 인증 메일이 몇 분 늦을 수 있어요. 1분 넘게 안 보이면 스팸함도 확인해 주세요.');
       } else {
         showLoginMsg('err', '로그인에 실패했어요. 다시 시도해 주세요.');
       }
@@ -1773,6 +1802,206 @@
   }
   function hideBoot() { var b = $('boot'); if (b) b.hidden = true; }
 
+  /* ─────────── 지도 회전 (커스텀 회전 스테이지) ─────────── */
+  function normDeg(d) {
+    d = ((d + 180) % 360 + 360) % 360 - 180;
+    return d === -180 ? 180 : d;
+  }
+  function isRotated() { return Math.abs(rotDeg) > 0.05; }
+  function updateStageSize() {
+    if (!stageEl) return;
+    var w = window.innerWidth || document.documentElement.clientWidth || 390;
+    var h = window.innerHeight || document.documentElement.clientHeight || 844;
+    // 회전해도 모서리에 빈 공간이 생기지 않도록 뷰포트 대각선(hypot)보다 크게
+    var size = Math.ceil(Math.sqrt(w * w + h * h)) + 12;
+    stageEl.style.setProperty('--stage-size', size + 'px');
+  }
+  function syncMapDraggable(force) {
+    if (!map || !mapReady) return;
+    var want = !isRotated();
+    if (!force && rotDraggable === want) return;
+    rotDraggable = want;
+    try { map.setDraggable(want); } catch (e) {}
+  }
+  function applyRot(deg) {
+    rotDeg = normDeg(deg);
+    if (stageEl) {
+      stageEl.style.setProperty('--map-deg', rotDeg.toFixed(2) + 'deg');
+      stageEl.style.setProperty('--map-rot', (-rotDeg).toFixed(2) + 'deg');
+    }
+    var on = isRotated();
+    if (document.body.classList.contains('rot-on') !== on) document.body.classList.toggle('rot-on', on);
+    var btn = $('rotBtn');
+    if (btn) {
+      btn.style.setProperty('--needle', (-rotDeg).toFixed(2) + 'deg');
+      if (btn.classList.contains('rot-on') !== on) {
+        btn.classList.toggle('rot-on', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      var lbl = on ? ('나침반 · 지도 ' + Math.round(rotDeg) + '° 회전됨 · 탭하면 정북 복귀') : '나침반 · 정북 방향 · 탭하면 정북 복귀';
+      if (btn.getAttribute('aria-label') !== lbl) {
+        btn.setAttribute('aria-label', lbl);
+        btn.title = on ? '탭하면 정북(0°)으로 복귀' : '나침반 (두 손가락 비틀기 · Shift+드래그로 회전)';
+      }
+    }
+    syncMapDraggable();
+  }
+  function stopRotAnim() {
+    if (rotAnimId) { try { cancelAnimationFrame(rotAnimId); } catch (e) {} rotAnimId = 0; }
+  }
+  function animateRot(target, ms) {
+    stopRotAnim();
+    var from = rotDeg, delta = normDeg(target - from);
+    if (Math.abs(delta) < 0.05) { applyRot(target); return; }
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ms = 0;
+    if (!ms) { applyRot(from + delta); return; }
+    var t0 = 0;
+    function step(ts) {
+      if (!t0) t0 = ts;
+      var p = Math.min(1, (ts - t0) / ms);
+      var e = 1 - Math.pow(1 - p, 3);
+      applyRot(from + delta * e);
+      if (p < 1) rotAnimId = requestAnimationFrame(step);
+      else { rotAnimId = 0; applyRot(target); }
+    }
+    rotAnimId = requestAnimationFrame(step);
+  }
+  // 화면(px) 이동량을 현재 회전각만큼 역회전한 지도 로컬 벡터로 바꿔 중심을 옮긴다 → 손가락 방향 그대로 팬
+  function panScreen(dx, dy) {
+    if (!map || !mapReady) return;
+    var th = rotDeg * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
+    var lx = dx * cos + dy * sin;
+    var ly = -dx * sin + dy * cos;
+    try {
+      var proj = map.getProjection();
+      var p = proj.containerPointFromCoords(map.getCenter());
+      map.setCenter(proj.coordsFromContainerPoint(new kakao.maps.Point(p.x - lx, p.y - ly)));
+    } catch (e) {}
+  }
+  function touchAngle(a, b) { return Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX); }
+  function onTouchStart(e) {
+    if (!mapReady) return;
+    if (e.touches.length >= 2) {
+      touchPan = null;
+      var a = e.touches[0], b = e.touches[1];
+      twistState = { a: touchAngle(a, b), mx: (a.clientX + b.clientX) / 2, my: (a.clientY + b.clientY) / 2 };
+    } else if (e.touches.length === 1 && isRotated()) {
+      twistState = null;
+      touchPan = { lastX: e.touches[0].clientX, lastY: e.touches[0].clientY, sx: e.touches[0].clientX, sy: e.touches[0].clientY, moved: false };
+    }
+  }
+  function onTouchMove(e) {
+    if (!mapReady) return;
+    if (e.touches.length >= 2) {
+      var a = e.touches[0], b = e.touches[1];
+      var ang = touchAngle(a, b);
+      var mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
+      if (!twistState) { twistState = { a: ang, mx: mx, my: my }; return; }
+      var da = ang - twistState.a;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      twistState.a = ang;
+      var dmx = mx - twistState.mx, dmy = my - twistState.my;
+      twistState.mx = mx; twistState.my = my;
+      if (da) { stopRotAnim(); applyRot(rotDeg + da * 180 / Math.PI); }
+      if ((dmx || dmy) && isRotated()) panScreen(dmx, dmy);
+    } else if (e.touches.length === 1 && touchPan && isRotated()) {
+      var t = e.touches[0];
+      var dx = t.clientX - touchPan.lastX, dy = t.clientY - touchPan.lastY;
+      touchPan.lastX = t.clientX; touchPan.lastY = t.clientY;
+      if (Math.hypot(t.clientX - touchPan.sx, t.clientY - touchPan.sy) > 6) touchPan.moved = true;
+      if (dx || dy) panScreen(dx, dy);
+    }
+  }
+  function onTouchEnd(e) {
+    var n = e.touches.length;
+    if (n >= 2) {
+      touchPan = null;
+      var a = e.touches[0], b = e.touches[1];
+      twistState = { a: touchAngle(a, b), mx: (a.clientX + b.clientX) / 2, my: (a.clientY + b.clientY) / 2 };
+    } else if (n === 1) {
+      twistState = null;
+      if (isRotated()) touchPan = { lastX: e.touches[0].clientX, lastY: e.touches[0].clientY, sx: e.touches[0].clientX, sy: e.touches[0].clientY, moved: true };
+      else touchPan = null;
+    } else {
+      twistState = null;
+      if (touchPan && touchPan.moved) lastDragEndAt = Date.now();
+      touchPan = null;
+    }
+  }
+  function onPtrDown(e) {
+    if (e.pointerType === 'touch' || !mapReady || e.button !== 0) return;
+    if (!viewEl || !viewEl.contains(e.target)) return;
+    if (e.shiftKey) {
+      mouseDrag = { mode: 'rot', px: e.clientX, py: e.clientY, last: null, moved: false };
+    } else if (isRotated()) {
+      mouseDrag = { mode: 'pan', sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false };
+    }
+  }
+  function onPtrMove(e) {
+    if (!mouseDrag || e.pointerType === 'touch') return;
+    if (mouseDrag.mode === 'rot') {
+      var dx = e.clientX - mouseDrag.px, dy = e.clientY - mouseDrag.py;
+      if (!mouseDrag.moved) {
+        if (Math.hypot(dx, dy) < 10) return;
+        mouseDrag.moved = true;
+        mouseDrag.last = Math.atan2(dy, dx) * 180 / Math.PI;
+        document.body.classList.add('rot-dragging');
+        e.preventDefault();
+        return;
+      }
+      var ang = Math.atan2(dy, dx) * 180 / Math.PI;
+      var da = normDeg(ang - mouseDrag.last);
+      mouseDrag.last = ang;
+      stopRotAnim();
+      applyRot(rotDeg + da);
+      e.preventDefault();
+    } else if (mouseDrag.mode === 'pan') {
+      if (!mouseDrag.moved) {
+        if (Math.hypot(e.clientX - mouseDrag.sx, e.clientY - mouseDrag.sy) < 5) return;
+        mouseDrag.moved = true;
+        document.body.classList.add('rot-dragging');
+      }
+      panScreen(e.clientX - mouseDrag.lx, e.clientY - mouseDrag.ly);
+      mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
+      e.preventDefault();
+    }
+  }
+  function onPtrUp(e) {
+    if (!mouseDrag || e.pointerType === 'touch') return;
+    if (mouseDrag.moved) lastDragEndAt = Date.now();
+    mouseDrag = null;
+    document.body.classList.remove('rot-dragging');
+  }
+  function bindRotGestures() {
+    viewEl = $('mapViewport');
+    if (!viewEl) return;
+    viewEl.addEventListener('touchstart', onTouchStart, { passive: true });
+    viewEl.addEventListener('touchmove', onTouchMove, { passive: true });
+    viewEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    viewEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('pointerdown', onPtrDown);
+    window.addEventListener('pointermove', onPtrMove, { passive: false });
+    window.addEventListener('pointerup', onPtrUp);
+    window.addEventListener('pointercancel', onPtrUp);
+  }
+  // 카카오맵 스케일·로고 컨트롤을 회전 레이어 밖(#mapChrome)으로 옮겨 뷰포트 왼쪽 아래에 고정
+  function pinMapChrome() {
+    var chrome = $('mapChrome'), mapNode = $('map');
+    if (!chrome || !mapNode || chrome.firstChild) return;
+    var kid = null;
+    for (var i = 0; i < mapNode.children.length; i++) {
+      var c = mapNode.children[i];
+      if (c.style && c.style.position === 'absolute' && c.style.bottom === '0px') { kid = c; break; }
+    }
+    if (!kid) return;
+    chrome.appendChild(kid);
+    kid.style.position = 'relative';
+    kid.style.left = 'auto';
+    kid.style.bottom = 'auto';
+    kid.style.margin = '0';
+  }
+
   /* ─────────── 지도 초기화 ─────────── */
   function initMap() {
     if (!(window.kakao && kakao.maps && typeof kakao.maps.load === 'function')) {
@@ -1782,6 +2011,8 @@
     kakao.maps.load(function () {
       try {
         if (!kakao.maps.Map) throw new Error('Map unavailable');
+        stageEl = $('mapStage');
+        updateStageSize();
         map = new kakao.maps.Map($('map'), {
           center: new kakao.maps.LatLng(CENTER.lat, CENTER.lon),
           level: INIT_LEVEL,
@@ -1805,11 +2036,15 @@
         });
         kakao.maps.event.addListener(map, 'click', function () {
           if (Date.now() - lastMarkerClickAt < 350) return;
+          if (Date.now() - lastDragEndAt < 300) return;
           if (sheetOpen) closeSheet();
         });
         mapReady = true;
         hideBoot();
         $('mapError').hidden = true;
+        pinMapChrome();
+        applyRot(0);
+        syncMapDraggable(true);
         applyFilters();
         startTick();
       } catch (e) {
@@ -1869,6 +2104,46 @@
       }
     });
     $('locBtn').addEventListener('click', toggleTracking);
+
+    // 회전 버튼 · 나침반 (탭 = 정북 복귀, 마우스로 끌면 회전)
+    $('rotLeft').addEventListener('click', function () { animateRot(rotDeg - 30, 260); });
+    $('rotRight').addEventListener('click', function () { animateRot(rotDeg + 30, 260); });
+    var rotBtn = $('rotBtn');
+    var cmpDrag = null;
+    if (rotBtn) {
+      rotBtn.addEventListener('pointerdown', function (e) {
+        if (e.pointerType === 'touch' || e.button !== 0) return;
+        var r = rotBtn.getBoundingClientRect();
+        var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+        cmpDrag = { id: e.pointerId, cx: cx, cy: cy, sx: e.clientX, sy: e.clientY, a: Math.atan2(e.clientY - cy, e.clientX - cx), moved: false };
+        try { rotBtn.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+      rotBtn.addEventListener('pointermove', function (e) {
+        if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
+        if (!cmpDrag.moved && Math.hypot(e.clientX - cmpDrag.sx, e.clientY - cmpDrag.sy) < 5) return;
+        cmpDrag.moved = true;
+        var a = Math.atan2(e.clientY - cmpDrag.cy, e.clientX - cmpDrag.cx);
+        var da = normDeg((a - cmpDrag.a) * 180 / Math.PI);
+        cmpDrag.a = a;
+        stopRotAnim();
+        applyRot(rotDeg - da);
+        e.preventDefault();
+      });
+      function cmpEnd(e) {
+        if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
+        if (cmpDrag.moved) lastDragEndAt = Date.now();
+        cmpDrag = null;
+      }
+      rotBtn.addEventListener('pointerup', cmpEnd);
+      rotBtn.addEventListener('pointercancel', cmpEnd);
+      rotBtn.addEventListener('click', function () {
+        if (Date.now() - lastDragEndAt < 300) return;
+        if (!isRotated()) { toast('이미 정북 방향이에요'); return; }
+        animateRot(0, 320);
+        toast('정북 방향으로 맞췄어요');
+      });
+    }
+    bindRotGestures();
 
     // 데이터 안내 팝오버
     $('infoBtn').addEventListener('click', function (e) {
@@ -1963,6 +2238,7 @@
     var rsT = 0;
     window.addEventListener('resize', function () {
       updateTopVar();
+      updateStageSize();
       positionDrawerTab();
       clearTimeout(rsT);
       rsT = setTimeout(function () {
@@ -1970,7 +2246,7 @@
       }, 160);
     });
     window.addEventListener('orientationchange', function () {
-      setTimeout(function () { updateTopVar(); positionDrawerTab(); }, 250);
+      setTimeout(function () { updateTopVar(); updateStageSize(); positionDrawerTab(); if (map && mapReady && map.relayout) { try { map.relayout(); } catch (e) {} } }, 250);
     });
   }
 
