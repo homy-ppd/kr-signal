@@ -1,24 +1,26 @@
-/* 에코시티 보행신호 타이머 — Kakao Maps 기반 정적 웹앱
- * 데이터: 전북특별자치도 공식 횡단보도·신호등 현황(2021) + OpenStreetMap 보완
- * 신호 초는 예시값이며, 사용자가 현장에서 실측해 보정할 수 있다.
+/* 초록불 지도 — 전국 보행신호 지도 (정적 웹앱)
+ * 데이터: data.go.kr 전국횡단보도표준데이터(15028201) · 전국신호등표준데이터(15028198)
+ *        + 전주 에코시티 기존 자료(전북 2021 + OSM 보완, data/eco-legacy.json)
+ * 지도: Kakao Maps SDK (appkey 자리표시자는 배포 시 주입) · 360° 회전 스테이지
+ * 저장: Supabase(설정 시) 또는 로컬 미리보기(내 폰 저장)
  */
 (function () {
   'use strict';
 
   /* ─────────── 상수 ─────────── */
-  var DEFAULT_GREEN = 30, DEFAULT_RED = 75, DEFAULT_CROSS = 18;
-  // 범위는 Supabase 스키마(supabase/schema.sql)의 CHECK 제약과 맞춰 둔다.
-  var LIMITS = { green: [5, 180], red: [5, 300], crossSec: [5, 45] };
+  var DEFAULT_GREEN = 30, DEFAULT_RED = 75;
+  var LIMITS = { green: [5, 180], red: [5, 300], warn: [0, 30], total: [20, 360] };
   var BASE_ANCHOR = Date.parse('2026-01-01T00:00:00+09:00');
-  var CENTER = { lat: 35.8752, lon: 127.1302 };
-  var INIT_LEVEL = 4;
-  var LS = { cfg: 'ecoweb_cfg_', fav: 'ecoweb_fav_', vibe: 'ecoweb_vibe' };
-  var STAGE_LABEL = { green: '지금 초록', blink: '지금 점멸', red: '지금 빨강' };
-  var VIS_COLOR = { green: '#10b981', blinkA: '#f59e0b', blinkB: '#fbbf24', red: '#f87171', gray: '#94a3b8' };
-  var DEMO_COLOR = '#94a3b8';   // 실측 전 예시값: 차분한 슬레이트 그레이
-  var NOSIG_COLOR = '#cbd5e1';
-  var LAYER_ORDER = ['ped', 'sig', 'osm', 'nosig'];
-  // 작고 정갈한 반투명 슬레이트 링 배지 (28~36px, crisp 흰 테두리, tabular 숫자)
+  var KOREA_CENTER = { lat: 36.25, lon: 127.75 };
+  var KOREA_LEVEL = 12;
+  var LOCK_STALE_MS = 45000;      // 실시간 API 응답이 45초 넘게 끊기면 '연동 지연'
+  var LOCK_DEMO_FRESH_MS = 9000;  // 데모 신호의 마지막 수신 시각(로드 시점 기준)
+  var LS = {
+    profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
+    act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_'
+  };
+  var VIS = { live: '#2563eb', stale: '#f59e0b', measured: '#10b981', example: '#94a3b8', nosig: '#cbd5e1' };
+
   function clusterStyle(px, fs, fw, bg) {
     return {
       minWidth: px + 'px', height: px + 'px', padding: '0 4px',
@@ -28,32 +30,38 @@
       fontVariantNumeric: 'tabular-nums', fontFamily: 'inherit',
       border: '1.5px solid rgba(255,255,255,.95)',
       boxShadow: '0 1px 2px rgba(15,23,42,.18), 0 3px 8px rgba(15,23,42,.16)',
-      backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
-      boxSizing: 'border-box',
-      // 지도를 회전해도 클러스터 숫자는 항상 정방향 유지
+      backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)', boxSizing: 'border-box',
       transform: 'rotate(var(--map-rot, 0deg))'
     };
   }
   var CLUSTER_STYLES = [
-    clusterStyle(26, 11, 600, 'rgba(15,23,42,.72)'),
-    clusterStyle(28, 11.5, 600, 'rgba(15,23,42,.75)'),
-    clusterStyle(31, 12, 600, 'rgba(15,23,42,.78)'),
-    clusterStyle(34, 12.5, 700, 'rgba(15,23,42,.82)')
+    clusterStyle(24, 10.5, 600, 'rgba(15,23,42,.72)'),
+    clusterStyle(26, 11, 600, 'rgba(15,23,42,.75)'),
+    clusterStyle(29, 11.5, 600, 'rgba(15,23,42,.78)'),
+    clusterStyle(32, 12, 700, 'rgba(15,23,42,.82)')
   ];
 
   /* ─────────── 유틸 ─────────── */
   function $(id) { return document.getElementById(id); }
-  function esc(s) {
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
+  function ce(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
   }
-  function setText(el, txt) { if (el && el._t !== txt) { el._t = txt; el.textContent = txt; } }
+  function clearNode(e) { if (!e) return; while (e.firstChild) e.removeChild(e.firstChild); }
+  function on(e, ev, fn, opt) { if (e) e.addEventListener(ev, fn, opt); }
+  function escXml(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function isNum(v) { return typeof v === 'number' && isFinite(v); }
   function clampInt(v, lo, hi) { return Math.max(lo, Math.min(hi, Math.round(v))); }
+  function clampNum(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
-  function yn(b) { return b ? '있음' : '없음'; }
-
+  function fmtN(n) { return (n == null ? 0 : n).toLocaleString('ko-KR'); }
+  function fmtCompact(n) {
+    if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '만';
+    if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + '천';
+    return String(n);
+  }
   function fmtMMSS(ms) {
     var sec = Math.max(0, Math.ceil(ms / 1000));
     var m = Math.floor(sec / 60), s = sec % 60;
@@ -61,88 +69,94 @@
   }
   function fmtDur(ms) {
     var sec = Math.max(0, Math.ceil(ms / 1000));
-    if (sec >= 60) return fmtMMSS(ms);
-    return sec + '초';
+    return sec >= 60 ? fmtMMSS(ms) : sec + '초';
   }
   function fmtDist(m) {
     if (m == null) return '';
-    if (m < 1000) return Math.round(m) + 'm';
-    return (m / 1000).toFixed(1) + 'km';
+    return m < 1000 ? Math.round(m) + 'm' : (m / 1000).toFixed(1) + 'km';
   }
   function haversine(lat1, lng1, lat2, lng2) {
     var R = 6371000, toR = Math.PI / 180;
     var dLat = (lat2 - lat1) * toR, dLng = (lng2 - lng1) * toR;
-    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos(lat1 * toR) * Math.cos(lat2 * toR) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * toR) * Math.cos(lat2 * toR) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
     return 2 * R * Math.asin(Math.sqrt(a));
   }
-  function fmtSw(ms) {
-    ms = Math.max(0, ms);
-    var sec = ms / 1000;
-    if (sec < 60) return sec.toFixed(1) + '초';
-    var m = Math.floor(sec / 60), s = sec - m * 60;
-    return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
+  function hashStr(s) {
+    var h = 0; s = String(s);
+    for (var i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
+    return Math.abs(h);
   }
+  function fmtWhen(ts) {
+    var d = new Date(ts), n = new Date();
+    var same = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+    var hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    if (same) return hm;
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+  }
+  function fmtDateYmd(d) { return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()); }
 
   /* ─────────── 상태 ─────────── */
-  var data = null;
-  var items = [];
-  var byId = {};
-  var layers = { ped: [], sig: [], osm: [], nosig: [] };
-  var filt = { ped: true, sig: true, osm: true, nosig: false, favOnly: false };
-  var layerBuilt = {};
-  var markers = {};        // id -> { marker, item, visKey }
-  var activeIds = [];      // 현재 클러스터러에 올라간 id 목록
-  var activeMarkers = [];  // 현재 클러스터러에 올라간 kakao Marker 목록
-  var imgCache = {};
+  var INDEX = null, REGIONS = [], REGION_BY_CODE = {};
+  var SHARDS = {};                  // data.json 번들의 샤드 원본 (키: region.shard = 'shards/11590.json' · 'eco-legacy.json')
   var map = null, clusterer = null, mapReady = false;
-  /* 지도 회전 상태 (커스텀 회전 스테이지) */
-  var rotDeg = 0, rotAnimId = 0, rotDraggable = null, lastDragEndAt = 0;
+  var shardCache = new Map();       // code -> shard { region, raw, items }
+  var shardInflight = {};           // code -> Promise
+  var shardFailed = {};             // code -> timestamp
+  var markersByCode = {};           // code -> { markers:[], items:[] }
+  var itemById = {};                // id -> item (파싱된 모든 항목)
+  var activeMarkers = [], activeItems = [];
+  var bubbles = [];                 // 개요 지역 버블 마커
+  var viewMode = 'none';            // 'overview' | 'shards' | 'none'
+  var viewSeq = 0, viewTimer = 0;
+  var focusCode = null;             // 검색·칩으로 고른 지역(드래그 전까지 그 지역만)
+  var markers = {};                 // active id -> marker (호환용)
+  var imgCache = {};
+  var filt = { ped: true, sig: true, live: true, nosig: false };
+  var favOnly = false;
+  var favs = {};
+  var profile = { nick: '', named: false };
+
+  var selectedId = null, sheetOpen = false, sheetSnap = 'peek', sheetTab = 'info';
+  var lastDragEndAt = 0, lastMarkerClickAt = 0;
+  var lastPos = null, meMarker = null;
+  var toastTimer = 0;
+  var tickTimer = 0;
+  var rotDeg = 0, rotAnimId = 0, rotDraggable = null;
   var stageEl = null, viewEl = null, touchPan = null, twistState = null, mouseDrag = null;
-  var selectedId = null;
-  var sheetOpen = false, focusOpen = false, drawerOpen = false;
-  var lastPos = null, tracking = false, geoWatchId = null, meOverlay = null;
-  var pendingNear = false;
-  var vibeOn = false, vibeFiredKey = '';
-  var lastMarkerClickAt = 0;
-  var tickTimer = null;
-  var sw = { running: false, startMs: 0, lap1Ms: null };
-  var swFor = null;
+  var mapSky = false;
 
-  /* 클라우드(Supabase) · 로그인 · 실시간 공유 상태 */
-  var CFG = { url: '', key: '', ready: false, libMissing: false };
-  var sb = null;                                  // supabase-js 클라이언트
-  var auth = { user: null, nick: '' };
-  var cloud = { statesRequested: false, channel: null, connected: false, saving: {} };
-  var editsCache = {};                            // signalId -> 최근 보정 5건
-  var editsLoading = {};
-  var editsError = {};
-  var pendingGate = null;                         // 로그인 후 이어서 실행할 동작
-  var loginMode = 'in';                           // 'in' | 'up'
-  var authBusy = false;
-  var sheetTab = 'info';                          // 'info' | 'history'
-  var authRedirect = null;                        // 이메일 인증 링크로 돌아왔을 때의 URL 정보
-  var authNoticeShown = false;
-  var authNoticeTimer = 0;
+  /* 마법사 상태 (performance.now 단조 시계) */
+  var wz = { step: 0, tGreen: 0, tBlink: 0, tRed: 0, skipped: false, done: null, msg: '', msgKind: '' };
+  var wzTab = 'tap';
+  var sheetDrag = null;
 
-  /* ─────────── 신호 계산 (미니앱과 동일한 모델) ─────────── */
-  function blinkSecOf(cfg) {
-    var g = cfg.green;
-    var v = Math.max(3, Math.min(10, Math.round(g * 0.30)));
-    return Math.min(v, Math.max(1, Math.floor(g / 2)));
+  /* 클라우드 */
+  var CFG = { ready: false, url: '', key: '', libMissing: false, live: false };
+  var sb = null, auth = { user: null, nick: '' };
+  var cloudRows = {};               // signal_states 최신 행 (id -> row) · 공개 읽기 + 실시간 구독
+  var cloudChannel = null, cloudStatesRequested = false;
+  var loginMode = 'in', loginBusy = false;
+
+  function readJson(key, fallback) {
+    try { var raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; }
+  }
+  function writeJson(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+
+  /* ─────────── 신호 계산 ─────────── */
+  function blinkSecOf(green) {
+    var v = Math.max(3, Math.min(10, Math.round(green * 0.30)));
+    return Math.min(v, Math.max(1, Math.floor(green / 2)));
   }
   function stateAt(cfg, now) {
     var g = cfg.green * 1000, r = cfg.red * 1000, cyc = g + r;
     var t = ((now - cfg.anchorMs) % cyc + cyc) % cyc;
     var phase, remainMs;
     if (cfg.anchorPhase === 'green') {
-      if (t < g) { phase = 'green'; remainMs = g - t; }
-      else { phase = 'red'; remainMs = cyc - t; }
+      if (t < g) { phase = 'green'; remainMs = g - t; } else { phase = 'red'; remainMs = cyc - t; }
     } else {
-      if (t < r) { phase = 'red'; remainMs = r - t; }
-      else { phase = 'green'; remainMs = cyc - t; }
+      if (t < r) { phase = 'red'; remainMs = r - t; } else { phase = 'green'; remainMs = cyc - t; }
     }
-    var bl = Math.max(1, Math.min(cfg.warnSec || blinkSecOf(cfg), Math.max(1, cfg.green - 1)));
+    var bl = Math.max(1, Math.min(cfg.warnSec || blinkSecOf(cfg.green), Math.max(1, cfg.green - 1)));
     var stage = phase === 'red' ? 'red' : (remainMs <= bl * 1000 ? 'blink' : 'green');
     var toRedMs = stage === 'red' ? null : remainMs;
     var toGreenMs = stage === 'red' ? remainMs : remainMs + r;
@@ -150,179 +164,224 @@
       : (stage === 'green' ? Math.max(0, remainMs - bl * 1000) : 0);
     return { phase: phase, stage: stage, remainMs: remainMs, blinkSec: bl, toRedMs: toRedMs, toGreenMs: toGreenMs, toBlinkMs: toBlinkMs };
   }
-  function subText(it, st) {
-    if (st.stage === 'red') return '점멸까지 ' + fmtDur(st.toBlinkMs) + ' · 초록 ' + it.green + '초';
-    if (st.stage === 'blink') return '점멸 중 · 빨강까지 ' + fmtDur(st.toRedMs);
-    return '빨강까지 ' + fmtDur(st.toRedMs) + ' · 초록 ' + it.green + '초';
+
+  /* ─────────── 데이터 파싱 ─────────── */
+  function parseTimeStr(t) {
+    if (!t) return null;
+    var parts = String(t).split('+').map(function (x) { return parseInt(x, 10); }).filter(function (x) { return isFinite(x); });
+    if (parts.length === 2 && parts[0] >= 5 && parts[1] >= 5) return { green: Math.min(180, parts[0]), red: Math.min(300, parts[1]), warn: 0 };
+    if (parts.length === 3 && parts[0] >= 5 && parts[2] >= 5) return { green: Math.min(180, parts[0]), warn: Math.min(30, Math.max(1, parts[1])), red: Math.min(300, parts[2]) };
+    return null;
   }
 
-  /* ─────────── localStorage ─────────── */
-  function readCfg(id) {
+  function parseShard(region, raw) {
+    var items = [];
+    if (region.legacy) {
+      (raw.crosswalks || []).forEach(function (c) {
+        items.push({
+          id: 'c-' + c.seq, type: 'cw', layer: c.ped ? 'ped' : 'nosig', locked: false, timer: !!c.ped,
+          title: c.name || c.road || '횡단보도', road: c.road || '', jibun: c.jibun || '', lat: c.lat, lon: c.lon,
+          flags: c.ped ? 1 : 0, kindName: c.type || '', width: c.widthM, length: c.lengthM, lanes: c.lanes,
+          offGreen: 0, offRed: 0, time: '', baseDate: c.baseDate || '2021-09-30', region: region.code, osm: false
+        });
+      });
+      (raw.signals || []).forEach(function (s) {
+        var fl = (s.pedHeads > 0 ? 1 : 0) | (s.audibleSignal ? 2 : 0) | (s.pedPushButton ? 4 : 0) |
+          (s.countdownTimer ? 8 : 0) | (s.nightBlink ? 16 : 0) | (s.vehicleHeads > 0 ? 64 : 0);
+        items.push({
+          id: 's-' + s.no, type: 'sg', layer: 'sig', locked: false, timer: s.pedHeads > 0,
+          title: s.road || ('신호등 그룹 ' + s.no), road: s.road || '', jibun: s.jibun || '', lat: s.lat, lon: s.lon,
+          flags: fl, veh: s.vehicleHeads || 0, ped: s.pedHeads || 0, other: 0, time: s.sequence || '',
+          baseDate: s.baseDate || '2021-10-30', region: region.code, osm: false
+        });
+      });
+      ((raw.osm && raw.osm.crosswalks) || []).forEach(function (o) {
+        items.push({
+          id: 'o-' + o.osmId, type: 'cw', layer: 'ped', locked: false, timer: true, osm: true,
+          title: o.name || o.road || 'OSM 횡단보도', road: o.road || '', jibun: (o.road ? o.road + ' · ' : '') + 'OSM 신설 보완',
+          lat: o.lat, lon: o.lon, flags: 1, width: 0, length: 0, lanes: 0, offGreen: 0, offRed: 0, time: '',
+          baseDate: '2026-12 (OSM)', region: region.code
+        });
+      });
+      ((raw.osm && raw.osm.signals) || []).forEach(function (o) {
+        items.push({
+          id: 'o-' + o.osmId, type: 'sg', layer: 'sig', locked: false, timer: true, osm: true,
+          title: o.name || o.road || 'OSM 신호등', road: o.road || '', jibun: (o.road ? o.road + ' · ' : '') + 'OSM 신설 보완',
+          lat: o.lat, lon: o.lon, flags: 1 | 64, veh: 1, ped: 1, other: 0, time: '',
+          baseDate: '2026-12 (OSM)', region: region.code
+        });
+      });
+      return items;
+    }
+    var roads = raw.roads || [], times = raw.times || [];
+    (raw.cw || []).forEach(function (r) {
+      var road = roads[r[3]] || '';
+      var ped = !!(r[5] & 1);
+      items.push({
+        id: r[0], type: 'cw', layer: ped ? 'ped' : 'nosig', locked: false, timer: ped,
+        title: road || r[4] || '횡단보도', road: road, jibun: r[4] || '', lat: r[1], lon: r[2],
+        flags: r[5], kindCode: r[6], width: r[7], length: r[8], lanes: r[9], offGreen: r[10] || 0, offRed: r[11] || 0,
+        time: '', baseDate: region.baseDate || '', region: region.code, osm: false
+      });
+    });
+    (raw.sg || []).forEach(function (r) {
+      var road = roads[r[3]] || '';
+      var ped = !!(r[5] & 1);
+      items.push({
+        id: r[0], type: 'sg', layer: 'sig', locked: false, timer: ped,
+        title: road || r[4] || '신호등 지점', road: road, jibun: r[4] || '', lat: r[1], lon: r[2],
+        flags: r[5], veh: r[6], ped: r[7], other: r[8], time: (r[9] >= 0 && times[r[9]]) ? times[r[9]] : '',
+        baseDate: region.baseDate || '', region: region.code, osm: false
+      });
+    });
+    (raw.locked || []).forEach(function (l) {
+      items.push({
+        id: l.id, type: 'sg', layer: 'live', locked: true, timer: true, demo: !!l.demo,
+        title: l.title || ((l.road || '') + ' 실시간 신호'), road: l.road || '', jibun: '공식 실시간 API 연동 지점',
+        lat: l.lat, lon: l.lon, flags: 1 | 64, veh: 1, ped: 1, other: 0, time: '',
+        lockSource: l.source || '공식 실시간 API', lockGreen: l.green || 28, lockWarn: l.warn || 6, lockRed: l.red || 62,
+        apiLastAt: Date.now() - LOCK_DEMO_FRESH_MS, apiStale: false,
+        baseDate: region.baseDate || '', region: region.code, osm: false
+      });
+    });
+    return items;
+  }
+
+  /* ─────────── 로컬 설정(측정값) ─────────── */
+  function clampCfg(c, defaults) {
+    var green = clampInt(isNum(c.green) ? c.green : defaults.green, LIMITS.green[0], LIMITS.green[1]);
+    var red = clampInt(isNum(c.red) ? c.red : defaults.red, LIMITS.red[0], LIMITS.red[1]);
+    var warn = isNum(c.warnSec) ? clampInt(c.warnSec, LIMITS.warn[0], LIMITS.warn[1]) : blinkSecOf(green);
+    if (warn >= green) warn = Math.max(1, green - 1);
+    return {
+      green: green, red: red, warnSec: warn,
+      anchorMs: isNum(c.anchorMs) ? c.anchorMs : defaults.anchorMs,
+      anchorPhase: c.anchorPhase === 'red' ? 'red' : 'green',
+      measured: !!c.measured, anchored: !!c.anchored, mode: c.mode || '',
+      fullCycle: !!c.fullCycle, skippedBlink: !!c.skippedBlink,
+      syncCount: isNum(c.syncCount) ? Math.max(0, Math.round(c.syncCount)) : (c.anchored ? 1 : 0),
+      editorNick: c.editorNick ? String(c.editorNick).slice(0, 20) : '',
+      updatedAt: c.updatedAt ? String(c.updatedAt) : ''
+    };
+  }
+  function defaultCfgFor(it) {
+    var green = DEFAULT_GREEN, red = DEFAULT_RED, warn = null;
+    if (it.type === 'cw') {
+      if (it.offGreen >= 5 && it.offGreen <= 180) green = it.offGreen;
+      if (it.offRed >= 5 && it.offRed <= 300) red = it.offRed;
+    } else if (it.time) {
+      var p = parseTimeStr(it.time);
+      if (p) { green = p.green; red = p.red; if (p.warn) warn = p.warn; }
+    }
+    return {
+      green: green, red: red, warnSec: warn || blinkSecOf(green),
+      anchorMs: BASE_ANCHOR + (hashStr(it.id) % 600) * 1000, anchorPhase: 'green',
+      measured: false, anchored: false, mode: '', fullCycle: false, skippedBlink: false,
+      syncCount: 0, editorNick: '', updatedAt: ''
+    };
+  }
+  function getCfg(it) {
+    if (it.locked) {
+      return { green: it.lockGreen, red: it.lockRed, warnSec: it.lockWarn, anchorMs: BASE_ANCHOR, anchorPhase: 'green', measured: false, anchored: false, mode: 'live', syncCount: 0, editorNick: '', updatedAt: '' };
+    }
+    if (it.cfg) return it.cfg;
+    var def = defaultCfgFor(it);
+    var saved = readJson(LS.cfg + it.id, null);
+    var cfg = saved ? clampCfg(saved, def) : null;
+    // 기존 클라우드 보정값(signal_states)이 있고, 기기에 저장된 값보다 새로우면(또는 기기 값이 없으면) 클라우드 값을 쓴다.
+    var row = cloudRows[it.id];
+    if (row) {
+      var cc = cloudCfgFromRow(row, def);
+      if (cc) {
+        var sAt = cfg ? Date.parse(cfg.updatedAt || '') : NaN;
+        var cAt = Date.parse(row.updated_at || '');
+        if (!cfg || !isFinite(sAt) || !isFinite(cAt) || cAt >= sAt) cfg = cc;
+      }
+    }
+    it.cfg = cfg || def;
+    return it.cfg;
+  }
+  function persistCfg(it, cfg) {
+    it.cfg = cfg;
+    writeJson(LS.cfg + it.id, cfg);
+  }
+  function isApiStale(it, now) {
+    if (!it.locked) return false;
+    if (it.apiStale) return true;
+    return (now - (it.apiLastAt || 0)) > LOCK_STALE_MS;
+  }
+  function itemState(it) {
+    if (it.locked) return isApiStale(it, Date.now()) ? 'stale' : 'live';
+    var c = getCfg(it);
+    if (c.anchored) return 'measured';
+    return 'example';
+  }
+  function stateLabel(st) {
+    if (st === 'live') return '실시간 연동';
+    if (st === 'stale') return '연동 지연';
+    if (st === 'measured') return '주민 실측';
+    return '예시값';
+  }
+  function confidenceText(cfg) {
+    if (!cfg.anchored) return '';
+    return cfg.fullCycle ? '풀 사이클 실측 완료' : '시작점만 맞춤(오차 있음)';
+  }
+
+  /* ─────────── 프로필 · 즐겨찾기 · 활동 ─────────── */
+  function loadLocalState() {
+    profile = readJson(LS.profile, { nick: '', named: false }) || { nick: '', named: false };
+    if (typeof profile.nick !== 'string') profile.nick = '';
+    favs = readJson(LS.favs, {}) || {};
+    if (typeof favs !== 'object') favs = {};
+  }
+  function saveProfile() { writeJson(LS.profile, profile); }
+  function saveFavs() { writeJson(LS.favs, favs); }
+  function addActivity(text) {
+    var list = readJson(LS.act, []);
+    if (!Array.isArray(list)) list = [];
+    list.unshift({ t: Date.now(), text: String(text).slice(0, 120) });
+    if (list.length > 40) list = list.slice(0, 40);
+    writeJson(LS.act, list);
+  }
+  function getTickets() { var a = readJson(LS.tickets, []); return Array.isArray(a) ? a : []; }
+  function countCommentsAll() {
+    var n = 0;
     try {
-      var raw = localStorage.getItem(LS.cfg + id);
-      if (!raw) return null;
-      var o = JSON.parse(raw);
-      return (o && typeof o === 'object') ? o : null;
-    } catch (e) { return null; }
-  }
-  function readFav(id) {
-    try { return localStorage.getItem(LS.fav + id) === '1'; } catch (e) { return false; }
-  }
-  function clampWarnSec(w, green) {
-    var hi = Math.max(3, Math.min(60, green - 1));
-    var v = Number(w);
-    if (!isFinite(v)) v = blinkSecOf({ green: green });
-    return clampInt(v, 3, hi);
-  }
-  function applyStoredCfg(it, o) {
-    if (!o) return;
-    if (isNum(o.green)) it.green = clampInt(o.green, LIMITS.green[0], LIMITS.green[1]);
-    if (isNum(o.red)) it.red = clampInt(o.red, LIMITS.red[0], LIMITS.red[1]);
-    if (isNum(o.crossSec)) it.crossSec = clampInt(o.crossSec, LIMITS.crossSec[0], LIMITS.crossSec[1]);
-    it.warnSec = isNum(o.warnSec) ? clampWarnSec(o.warnSec, it.green) : blinkSecOf({ green: it.green });
-    if (isNum(o.anchorMs)) it.anchorMs = o.anchorMs;
-    if (o.anchorPhase === 'green' || o.anchorPhase === 'red') it.anchorPhase = o.anchorPhase;
-    it.measured = !!o.measured;
-    it.anchored = !!o.anchored;
-    it.syncCount = isNum(o.syncCount) ? Math.max(0, Math.round(o.syncCount)) : (it.anchored ? 1 : 0);
-    it.cloud = !!o.cloud && it.anchored;
-    it.tempOnly = !!o.tempOnly;
-    it.editorNick = o.editorNick ? String(o.editorNick).slice(0, 20) : '';
-    it.updatedAt = o.updatedAt ? String(o.updatedAt) : '';
-    it.stored = true;
-  }
-  function persist(it) {
-    try {
-      localStorage.setItem(LS.cfg + it.id, JSON.stringify({
-        green: it.green, red: it.red, crossSec: it.crossSec, warnSec: it.warnSec,
-        anchorMs: it.anchorMs, anchorPhase: it.anchorPhase,
-        measured: it.measured, anchored: it.anchored,
-        syncCount: it.syncCount || 0,
-        cloud: !!it.cloud, tempOnly: !!it.tempOnly,
-        editorNick: it.editorNick || '',
-        updatedAt: it.cloud ? (it.updatedAt || '') : '',
-        savedAt: Date.now()
-      }));
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf(LS.cmt) === 0) {
+          var arr = readJson(k, []);
+          if (Array.isArray(arr)) n += arr.length;
+        }
+      }
     } catch (e) {}
-    it.stored = true;
+    return n;
+  }
+  function collectStats() {
+    var measured = 0, full = 0, eco = 0, measuredToday = 0;
+    var today = new Date(); var ymd = fmtDateYmd(today);
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf(LS.cfg) === 0) {
+          var c = readJson(k, null);
+          if (c && c.anchored) {
+            measured++;
+            if (c.fullCycle) full++;
+            var id = k.slice(LS.cfg.length);
+            if (/^(c-|s-|o-)/.test(id)) eco++;
+            if (c.updatedAt && fmtDateYmd(new Date(c.updatedAt)) === ymd) measuredToday++;
+          }
+        }
+      }
+    } catch (e) {}
+    return {
+      measured: measured, full: full, eco: eco, measuredToday: measuredToday,
+      favs: Object.keys(favs).length, comments: countCommentsAll(), tickets: getTickets().length
+    };
   }
 
-  /* ─────────── 데이터 → 항목 ─────────── */
-  function buildItems(d) {
-    var idx = 0;
-    function initCfg(it) {
-      it.idx = idx++;
-      it.green = DEFAULT_GREEN; it.red = DEFAULT_RED; it.crossSec = DEFAULT_CROSS;
-      it.warnSec = blinkSecOf({ green: DEFAULT_GREEN });
-      it.anchorMs = BASE_ANCHOR + it.idx * 11000; it.anchorPhase = 'green';
-      it.measured = false; it.anchored = false; it.syncCount = 0; it.stored = false;
-      it.cloud = false; it.tempOnly = false; it.editorNick = ''; it.updatedAt = '';
-      applyStoredCfg(it, readCfg(it.id));
-      it.fav = readFav(it.id);
-    }
-    function add(it) { items.push(it); byId[it.id] = it; layers[it.layer].push(it); }
-
-    d.crosswalks.forEach(function (c) {
-      var it = {
-        id: 'c-' + c.seq, layer: c.ped ? 'ped' : 'nosig', kind: c.ped ? 'ped' : 'nosig',
-        type: 'crosswalk', osm: false, timer: !!c.ped,
-        title: c.name, road: c.road || '', jibun: c.jibun || '',
-        lat: c.lat, lon: c.lon, raw: c
-      };
-      initCfg(it); add(it);
-    });
-    d.signals.forEach(function (s) {
-      var it = {
-        id: 's-' + s.no, layer: 'sig', kind: 'sig',
-        type: 'signal', osm: false, timer: s.pedHeads > 0,
-        title: s.road || '신호등 그룹 ' + s.no, road: s.road || '', jibun: s.jibun || '',
-        lat: s.lat, lon: s.lon, raw: s
-      };
-      initCfg(it); add(it);
-    });
-    d.osm.crosswalks.forEach(function (o) {
-      var it = {
-        id: 'o-' + o.osmId, layer: 'osm', kind: 'ped',
-        type: 'osmCrosswalk', osm: true, timer: true,
-        title: o.name, road: o.road || '', jibun: o.road ? o.road + ' (OSM 신설 보완)' : 'OSM 신설 보완',
-        lat: o.lat, lon: o.lon, raw: o
-      };
-      initCfg(it); add(it);
-    });
-    d.osm.signals.forEach(function (o) {
-      var it = {
-        id: 'o-' + o.osmId, layer: 'osm', kind: 'sig',
-        type: 'osmSignal', osm: true, timer: true,
-        title: o.name, road: o.road || '', jibun: o.road ? o.road + ' (OSM 신설 보완)' : 'OSM 신설 보완',
-        lat: o.lat, lon: o.lon, raw: o
-      };
-      initCfg(it); add(it);
-    });
-    try { vibeOn = localStorage.getItem(LS.vibe) === '1'; } catch (e) { vibeOn = false; }
-  }
-
-  function selItem() { return selectedId ? byId[selectedId] || null : null; }
-
-  function kindLabel(it) {
-    if (it.type === 'crosswalk') return it.layer === 'ped' ? '보행신호 횡단보도' : '무신호 횡단보도';
-    if (it.type === 'signal') return '신호등 그룹 · ' + it.raw.no + '번';
-    if (it.type === 'osmCrosswalk') return '신설 보완 (OSM) · 횡단보도';
-    return '신설 보완 (OSM) · 신호등';
-  }
-  function kindShort(it) {
-    if (it.type === 'crosswalk') return it.layer === 'ped' ? '보행신호 횡단보도' : '무신호 횡단보도';
-    if (it.type === 'signal') return '신호등 그룹 ' + it.raw.no + '번';
-    if (it.type === 'osmCrosswalk') return 'OSM 횡단보도';
-    return 'OSM 신호등';
-  }
-  function noTimerStage(it) { return it.type === 'signal' ? '보행등 없음' : '보행신호 없음'; }
-  function noTimerLine(it) {
-    return it.type === 'signal'
-      ? '보행등이 없는 차량 신호 그룹이에요.'
-      : '공식 자료상 보행신호기가 없는 횡단보도예요.';
-  }
-
-  /* ─────────── 상태 배지 · 보정 시각 ─────────── */
-  function calibText(it, now) {
-    var d = new Date(it.anchorMs), n = new Date(now);
-    var sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
-    var core = pad2(d.getHours()) + '시 ' + pad2(d.getMinutes()) + '분 ' + pad2(d.getSeconds()) + '초';
-    var datePart = sameDay ? '' : (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ';
-    return '보정 시각: ' + datePart + core + ' · ' + (it.syncCount || 1) + (it.cloud ? '명 확인' : '회 측정');
-  }
-  function renderBadge(badgeEl, metaEl, it) {
-    if (!badgeEl) return;
-    if (it.tempOnly) {
-      badgeEl.className = 'meas-badge temp';
-      badgeEl.textContent = '내 폰에만 임시 적용';
-      if (metaEl) metaEl.textContent = '공유 안 됨 · 로그인하면 모두에게 반영돼요';
-    } else if (it.anchored) {
-      badgeEl.className = 'meas-badge measured';
-      badgeEl.textContent = '실측 완료';
-      if (metaEl) metaEl.textContent = (it.editorNick ? it.editorNick + '님 · ' : '') + calibText(it, Date.now());
-    } else if (it.measured) {
-      badgeEl.className = 'meas-badge demo';
-      badgeEl.textContent = '시각 미동기화';
-      if (metaEl) metaEl.textContent = '주기만 실측 · 시각 기준 없음';
-    } else if (!it.timer) {
-      badgeEl.className = 'meas-badge none';
-      badgeEl.textContent = '보행신호 없음 · 타이머 대상 아님';
-      if (metaEl) metaEl.textContent = '공식 데이터 기준';
-    } else {
-      badgeEl.className = 'meas-badge demo';
-      badgeEl.textContent = '예시값 · 실측 필요';
-      if (metaEl) metaEl.textContent = '예시 주기: 초록 ' + it.green + '초 · 빨강 ' + it.red + '초';
-    }
-  }
-  function calibShort(it, now) {
-    if (it.tempOnly) return '보정: 내 폰에만 임시 적용 (공유 안 됨)';
-    if (it.anchored) return (it.editorNick ? it.editorNick + '님 · ' : '') + calibText(it, now);
-    if (it.measured) return '보정: 주기만 실측 (시각 미동기화)';
-    if (!it.timer) return '보정: 타이머 대상 아님';
-    return '보정: 미실측 (예시 주기)';
-  }
-
-  /* ─────────── 마커 SVG 이미지 ─────────── */
+  /* ─────────── 마커 SVG ─────────── */
   function starPath(cx, cy, R, r) {
     var pts = [];
     for (var i = 0; i < 10; i++) {
@@ -332,36 +391,42 @@
     }
     return 'M' + pts.join('L') + 'Z';
   }
-  function markerSvg(kind, vis, sel, fav, osm, muted) {
-    var color = muted ? (kind === 'nosig' ? NOSIG_COLOR : DEMO_COLOR) : (VIS_COLOR[vis] || VIS_COLOR.gray);
+  function markerSvg(it, state, sel, fav) {
+    var shape = it.type === 'cw' ? 'cw' : (it.locked ? 'lock' : (it.layer === 'nosig' ? 'nosig' : (it.type === 'sg' ? 'sig' : 'cw')));
+    var color = state === 'live' ? VIS.live : state === 'stale' ? VIS.stale : state === 'measured' ? VIS.measured : (shape === 'nosig' ? VIS.nosig : VIS.example);
     var s = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">';
     var inset = sel ? 6 : 5;
     if (sel) {
-      if (kind === 'sig') s += '<rect x="2" y="2" width="60" height="60" rx="17" fill="none" stroke="#2563eb" stroke-width="3"/>';
+      if (shape === 'sig' || shape === 'lock') s += '<rect x="2" y="2" width="60" height="60" rx="17" fill="none" stroke="#2563eb" stroke-width="3"/>';
       else s += '<circle cx="32" cy="32" r="29.5" fill="none" stroke="#2563eb" stroke-width="3"/>';
     }
-    if (kind === 'sig') {
+    if (shape === 'sig') {
       var w = 64 - inset * 2;
-      s += '<rect x="' + inset + '" y="' + inset + '" width="' + w + '" height="' + w + '" rx="13" fill="' + color + '" stroke="#ffffff" stroke-width="3.2"/>';
-      var topO = vis === 'red' ? 1 : 0.2;
-      var botO = (vis === 'green' || vis === 'blinkA' || vis === 'blinkB') ? 1 : 0.2;
+      s += '<rect x="' + inset + '" y="' + inset + '" width="' + w + '" height="' + w + '" rx="15" fill="' + color + '" stroke="#ffffff" stroke-width="3.2"/>';
       s += '<rect x="23" y="12.5" width="18" height="39" rx="6" fill="#ffffff"/>' +
-        '<circle cx="32" cy="21" r="4.2" fill="#ef4444" opacity="' + topO + '"/>' +
-        '<circle cx="32" cy="32" r="4.2" fill="#f59e0b" opacity="0.22"/>' +
-        '<circle cx="32" cy="43" r="4.2" fill="#10b981" opacity="' + botO + '"/>';
+        '<circle cx="32" cy="21" r="4.2" fill="#ef4444" opacity=".9"/>' +
+        '<circle cx="32" cy="32" r="4.2" fill="#f59e0b" opacity=".35"/>' +
+        '<circle cx="32" cy="43" r="4.2" fill="#10b981" opacity=".95"/>';
+    } else if (shape === 'lock') {
+      var w2 = 64 - inset * 2;
+      s += '<rect x="' + inset + '" y="' + inset + '" width="' + w2 + '" height="' + w2 + '" rx="16" fill="' + color + '" stroke="#ffffff" stroke-width="3.2"/>';
+      if (state === 'stale') {
+        s += '<path d="M32 16v19" stroke="#fff" stroke-width="6" stroke-linecap="round"/>' +
+          '<circle cx="32" cy="45.5" r="3.6" fill="#fff"/>';
+      } else {
+        s += '<rect x="21.5" y="29" width="21" height="17" rx="4.2" fill="#fff"/>' +
+          '<path d="M25.5 29v-4.4a6.5 6.5 0 0 1 13 0V29" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round"/>' +
+          '<circle cx="32" cy="37.5" r="2.4" fill="' + color + '"/>';
+      }
+    } else if (shape === 'nosig') {
+      var r0 = 32 - inset - 1.6;
+      s += '<circle cx="32" cy="32" r="' + r0 + '" fill="' + color + '" stroke="#ffffff" stroke-width="3.2"/>' +
+        '<g fill="#64748b" transform="rotate(-18 32 32)"><rect x="20.6" y="13" width="5.6" height="38" rx="2.8"/><rect x="29.2" y="13" width="5.6" height="38" rx="2.8"/><rect x="37.8" y="13" width="5.6" height="38" rx="2.8"/></g>';
     } else {
       var r = 32 - inset - 1.6;
       s += '<circle cx="32" cy="32" r="' + r + '" fill="' + color + '" stroke="#ffffff" stroke-width="3.2"/>';
-      if (kind === 'nosig') {
-        s += '<g fill="#475569" transform="rotate(-18 32 32)">' +
-          '<rect x="20.6" y="13" width="5.6" height="38" rx="2.8"/>' +
-          '<rect x="29.2" y="13" width="5.6" height="38" rx="2.8"/>' +
-          '<rect x="37.8" y="13" width="5.6" height="38" rx="2.8"/></g>';
-      } else if (vis === 'red') {
-        s += '<circle cx="32" cy="19.4" r="4.4" fill="#fff"/>' +
-          '<path d="M32 25.2 L32 38.2 M32 38.2 L26.6 49.4 M32 38.2 L37.4 49.4 M32 29 L25.6 36.4 M32 29 L38.4 36.4" fill="none" stroke="#fff" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>';
-      } else if (vis === 'gray') {
-        s += '<circle cx="32" cy="32" r="8.4" fill="none" stroke="#ffffff" stroke-width="3.6"/>';
+      if (state === 'measured') {
+        s += '<path d="M21 33.5 28.5 41 44 24" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>';
       } else {
         s += '<circle cx="33.8" cy="20.6" r="4.4" fill="#fff"/>' +
           '<path d="M32.6 26.4 L30.7 38.4 M30.7 38.4 L25.6 49.2 M30.7 38.4 L37.6 46.6 M32.3 29.8 L38.8 34.6 M31.8 29.8 L25.4 33" fill="none" stroke="#fff" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>';
@@ -371,1457 +436,516 @@
       s += '<circle cx="13" cy="13" r="9.6" fill="#f59e0b" stroke="#ffffff" stroke-width="2.4"/>' +
         '<path d="' + starPath(13, 13, 6, 2.7) + '" fill="#ffffff"/>';
     }
-    if (osm) {
+    if (it.osm) {
       s += '<circle cx="51" cy="13" r="9.6" fill="#6366f1" stroke="#ffffff" stroke-width="2.4"/>' +
         '<path d="M51 8.4 L51 17.6 M46.4 13 L55.6 13" stroke="#ffffff" stroke-width="3" stroke-linecap="round" fill="none"/>';
     }
     s += '</svg>';
     return s;
   }
-  function getMarkerImage(it, vis, sel) {
-    var kind = it.kind;
-    // 실측(보정)된 신호만 색이 들어가고, 예시값·무신호는 차분한 슬레이트 그레이로 둔다.
-    var muted = !(it.measured || it.anchored || it.tempOnly);
-    var key = kind + '|' + vis + '|' + (sel ? 1 : 0) + '|' + (it.fav ? 1 : 0) + '|' + (it.osm ? 1 : 0) + '|' + (muted ? 1 : 0);
+  function getMarkerImage(it, state, sel) {
+    var shape = it.type === 'cw' ? 'cw' : (it.locked ? 'lock' : (it.layer === 'nosig' ? 'nosig' : 'sig'));
+    var key = shape + '|' + state + '|' + (sel ? 1 : 0) + '|' + (favs[it.id] ? 1 : 0) + '|' + (it.osm ? 1 : 0);
     if (imgCache[key]) return imgCache[key];
-    var disp = sel ? (kind === 'nosig' ? 30 : 38) : (kind === 'nosig' ? 22 : 28);
-    var svg = markerSvg(kind, vis, sel, !!it.fav, !!it.osm, muted);
-    var uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    var disp = sel ? 36 : (shape === 'nosig' ? 20 : 26);
+    var uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markerSvg(it, state, sel, !!favs[it.id]));
     var img = new kakao.maps.MarkerImage(uri, new kakao.maps.Size(disp, disp), { offset: new kakao.maps.Point(disp / 2, disp / 2) });
     imgCache[key] = img;
     return img;
   }
-  function visualFor(it, now, parity) {
-    if (!it.timer) return 'gray';
-    var st = stateAt(it, now);
-    if (st.stage === 'red') return 'red';
-    if (st.stage === 'blink') return parity ? 'blinkA' : 'blinkB';
-    return 'green';
-  }
 
-  /* ─────────── 마커 · 클러스터러 ─────────── */
-  function buildLayer(layer) {
-    if (layerBuilt[layer]) return;
-    layerBuilt[layer] = true;
-    layers[layer].forEach(function (it) {
-      var marker = new kakao.maps.Marker({
-        position: new kakao.maps.LatLng(it.lat, it.lon),
-        clickable: true
-      });
-      kakao.maps.event.addListener(marker, 'click', function () {
-        lastMarkerClickAt = Date.now();
-        selectItem(it.id, {});
-      });
-      markers[it.id] = { marker: marker, item: it, visKey: '' };
-    });
-  }
-
-  function applyFilters() {
-    if (!clusterer) return;
-    LAYER_ORDER.forEach(function (layer) { if (filt[layer]) buildLayer(layer); });
-    if (activeMarkers.length) {
-      if (clusterer.removeMarkers) clusterer.removeMarkers(activeMarkers);
-      else clusterer.clear();
+  /* ─────────── 샤드 로딩 (루트 data.json 번들에서 꺼내 파싱 · LRU · 레이스 방지) ───────────
+     Pages 빌드(pages.yml)는 index.html·app.js·styles.css·data.json 4개 파일만 배포하므로,
+     index.json + eco-legacy.json + shards/*.json 92개를 하나로 묶은 data.json을 부팅 때 한 번 받아
+     두고(SHARDS), 샤드는 화면에 들어올 때 메모리에서 꺼내 파싱한다. (원본은 data/ 폴더 · scripts/build_bundle.py) */
+  function getShard(code) {
+    if (shardCache.has(code)) {
+      var hit = shardCache.get(code);
+      shardCache.delete(code); shardCache.set(code, hit);   // LRU 갱신
+      return Promise.resolve(hit);
     }
-    activeMarkers = [];
-    activeIds = [];
-    LAYER_ORDER.forEach(function (layer) {
-      if (!filt[layer]) return;
-      layers[layer].forEach(function (it) {
-        if (filt.favOnly && !it.fav) return;
-        var m = markers[it.id];
-        if (!m) return;
-        activeIds.push(it.id);
-        activeMarkers.push(m.marker);
-      });
+    if (shardInflight[code]) return shardInflight[code];
+    var region = REGION_BY_CODE[code];
+    if (!region) return Promise.reject(new Error('unknown region ' + code));
+    var raw = SHARDS[region.shard];
+    if (!raw) {
+      shardFailed[code] = Date.now();
+      return Promise.reject(new Error('missing shard ' + region.shard));
+    }
+    var p = Promise.resolve().then(function () {
+      var items = parseShard(region, raw);
+      items.forEach(function (it) { itemById[it.id] = it; });
+      var sh = { region: region, raw: raw, items: items };
+      shardCache.set(code, sh);
+      while (shardCache.size > 8) {
+        var oldest = shardCache.keys().next().value;
+        if (markersByCode[oldest] || oldest === code) break;   // 화면에 떠 있는 샤드는 유지
+        shardCache.delete(oldest);
+      }
+      delete shardInflight[code];
+      delete shardFailed[code];
+      return sh;
+    }).catch(function (err) {
+      delete shardInflight[code];
+      shardFailed[code] = Date.now();
+      throw err;
     });
-    if (activeMarkers.length) clusterer.addMarkers(activeMarkers);
-    updateMarkerStates(Date.now(), Math.floor(Date.now() / 450) % 2, true);
+    shardInflight[code] = p;
+    return p;
+  }
+
+  function scheduleViewport(delay) {
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(function () { updateViewport(); }, delay == null ? 130 : delay);
+  }
+  function currentBounds() {
+    if (!map) return null;
+    try {
+      var b = map.getBounds();
+      var sw = b.getSouthWest(), ne = b.getNorthEast();
+      var latMin = sw.getLat(), lonMin = sw.getLng(), latMax = ne.getLat(), lonMax = ne.getLng();
+      // #map 은 회전 스테이지(뷰포트보다 큰 정사각형) 전체를 덮으므로,
+      // 실제 화면(뷰포트)에 보이는 영역만 잘라서 계산한다 (회전 시 외접 사각형).
+      var S = (stageEl && stageEl.offsetWidth) || 0;
+      var W = window.innerWidth || 390, H = window.innerHeight || 844;
+      if (S > Math.max(W, H) * 1.05) {
+        var clat = (latMin + latMax) / 2, clon = (lonMin + lonMax) / 2;
+        var dLat = latMax - latMin, dLon = lonMax - lonMin;
+        var r = Math.abs(rotDeg) * Math.PI / 180, cs = Math.abs(Math.cos(r)), sn = Math.abs(Math.sin(r));
+        var effW = Math.min(S, W * cs + H * sn), effH = Math.min(S, W * sn + H * cs);
+        return {
+          latMin: clat - dLat * effH / S / 2, latMax: clat + dLat * effH / S / 2,
+          lonMin: clon - dLon * effW / S / 2, lonMax: clon + dLon * effW / S / 2
+        };
+      }
+      return { latMin: latMin, lonMin: lonMin, latMax: latMax, lonMax: lonMax };
+    } catch (e) { return null; }
+  }
+  function overlap(a, b) {
+    return a[0] <= b.latMax && a[2] >= b.latMin && a[1] <= b.lonMax && a[3] >= b.lonMin;
+  }
+
+  function updateViewport() {
+    if (!mapReady || !INDEX || !map) return;
+    var b = currentBounds();
+    if (!b) return;
+    var token = ++viewSeq;
+    var cands;
+    if (focusCode && REGION_BY_CODE[focusCode]) {
+      cands = [REGION_BY_CODE[focusCode]];
+    } else {
+      cands = REGIONS.filter(function (r) { return overlap(r.bbox, b); });
+    }
+    var sum = 0; cands.forEach(function (r) { sum += r.total; });
+    var overview = !(focusCode && REGION_BY_CODE[focusCode]) && (cands.length > 10 || sum > 14000 || (cands.length === 0));
+    if (cands.length === 0) { setOverview(token, []); return; }
+    if (overview) setOverview(token, cands);
+    else setShardMode(token, cands);
+  }
+
+  /* ─────────── 개요(지역 버블) ─────────── */
+  function clearBubbles() {
+    bubbles.forEach(function (m) { try { m.setMap(null); } catch (e) {} });
+    bubbles = [];
+  }
+  function clearItemMarkers() {
+    if (clusterer && activeMarkers.length) {
+      try { clusterer.removeMarkers(activeMarkers); } catch (e) {}
+    }
+    activeMarkers = []; activeItems = []; markers = {};
+    markersByCode = {};
+  }
+  function bubblePoint(lat, lon, b) {
+    try {
+      var proj = map.getProjection();
+      if (proj && proj.containerPointFromCoords) {
+        var p = proj.containerPointFromCoords(new kakao.maps.LatLng(lat, lon));
+        if (p && isNum(p.x) && isNum(p.y)) return { x: p.x, y: p.y };
+      }
+    } catch (e) {}
+    var vw = window.innerWidth, vh = window.innerHeight;
+    var x = (lon - b.lonMin) / Math.max(1e-9, b.lonMax - b.lonMin) * vw;
+    var y = (b.latMax - lat) / Math.max(1e-9, b.latMax - b.latMin) * vh;
+    return { x: x, y: y };
+  }
+  function regionShortLabel(r) {
+    if (r.legacy) return '에코시티';
+    return r.label.replace(' (실시간 데모)', '');
+  }
+  function bubbleSvg(r) {
+    var label = regionShortLabel(r);
+    var cnt = fmtCompact(r.total);
+    var dot = r.locked ? '#0ea5e9' : (r.legacy ? '#10b981' : '#0f172a');
+    var fs = 11.5, w = Math.ceil(20 + label.length * 11.4 + 5 + cnt.length * 6.6 + 11);
+    w = Math.max(58, Math.min(184, w));
+    var h = 30;
+    var s = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">' +
+      '<rect x="1" y="1" width="' + (w - 2) + '" height="' + (h - 2) + '" rx="15" fill="rgba(255,255,255,.95)" stroke="rgba(15,23,42,.14)" stroke-width="1.2"/>' +
+      '<circle cx="13" cy="15" r="4" fill="' + dot + '"/>' +
+      '<text x="22" y="19" font-family="-apple-system,Apple SD Gothic Neo,Pretendard,sans-serif" font-size="' + fs + '" font-weight="700" fill="#0f172a" letter-spacing="-.3">' + escXml(label) + '</text>' +
+      '<text x="' + (w - 12) + '" y="19" text-anchor="end" font-family="-apple-system,Apple SD Gothic Neo,Pretendard,sans-serif" font-size="10.5" font-weight="600" fill="#64748b">' + escXml(cnt) + '</text>' +
+      '</svg>';
+    return { svg: s, w: w, h: h };
+  }
+  function setOverview(token, cands) {
+    viewMode = 'overview';
+    document.body.dataset.view = 'overview';
+    clearItemMarkers();
+    clearBubbles();
+    var b = currentBounds();
+    var list = cands.filter(function (r) {
+      return r.center[0] >= b.latMin - 0.05 && r.center[0] <= b.latMax + 0.05 && r.center[1] >= b.lonMin - 0.05 && r.center[1] <= b.lonMax + 0.05;
+    }).sort(function (a, c) { return c.total - a.total; });
+    if (list.length > 40) list = list.slice(0, 40);
+    var kept = [];
+    for (var i = 0; i < list.length && kept.length < 24; i++) {
+      var r = list[i];
+      var p = bubblePoint(r.center[0], r.center[1], b);
+      var collide = false;
+      for (var j = 0; j < kept.length; j++) {
+        if (Math.abs(p.x - kept[j].x) < 104 && Math.abs(p.y - kept[j].y) < 40) { collide = true; break; }
+      }
+      if (collide) continue;
+      kept.push({ x: p.x, y: p.y, r: r });
+    }
+    kept.forEach(function (k) {
+      var bs = bubbleSvg(k.r);
+      var uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(bs.svg);
+      var mk = new kakao.maps.Marker({
+        position: new kakao.maps.LatLng(k.r.center[0], k.r.center[1]),
+        image: new kakao.maps.MarkerImage(uri, new kakao.maps.Size(bs.w, bs.h), { offset: new kakao.maps.Point(bs.w / 2, bs.h / 2) }),
+        clickable: true, zIndex: 3
+      });
+      kakao.maps.event.addListener(mk, 'click', function () {
+        if (Date.now() - lastDragEndAt < 350) return;
+        lastMarkerClickAt = Date.now();
+        flyToRegion(k.r.code);
+      });
+      mk.setMap(map);
+      bubbles.push(mk);
+    });
+    regionBar.hidden = !(INDEX && cands.length >= 0);
     syncChipUI();
   }
 
-  function updateMarkerStates(now, parity, force) {
-    for (var i = 0; i < activeIds.length; i++) {
-      var id = activeIds[i];
-      var m = markers[id];
+  /* ─────────── 샤드 모드(아이템 마커 + 클러스터) ─────────── */
+  function setShardMode(token, cands) {
+    viewMode = 'shards';
+    document.body.dataset.view = 'shards';
+    clearBubbles();
+    regionBar.hidden = true;
+    var desired = cands.map(function (r) { return r.code; });
+    // 화면 밖으로 나간 지역 마커 정리
+    Object.keys(markersByCode).forEach(function (code) {
+      if (desired.indexOf(code) < 0) {
+        var entry = markersByCode[code];
+        try { clusterer.removeMarkers(entry.markers); } catch (e) {}
+        entry.markers.forEach(function (m) { try { m.setMap(null); } catch (e) {} });
+        delete markersByCode[code];
+      }
+    });
+    // 아직 없는 샤드 요청 (실패 후 4초 내 재시도 방지)
+    var toLoad = desired.filter(function (code) {
+      if (shardCache.has(code)) return false;
+      if (shardFailed[code] && Date.now() - shardFailed[code] < 4000) return false;
+      return true;
+    });
+    if (!toLoad.length) {
+      if (token !== viewSeq) return;
+      syncMarkersForDesired(desired);
+      return;
+    }
+    Promise.all(toLoad.map(function (code) {
+      return getShard(code).then(function (sh) { return { code: code, ok: true, sh: sh }; })
+        .catch(function (err) { return { code: code, ok: false, err: err }; });
+    })).then(function (res) {
+      if (token !== viewSeq) return;     // 그 사이 다른 지역으로 이동 → 레이스 무시
+      var failed = res.filter(function (x) { return !x.ok; });
+      syncMarkersForDesired(desired);
+      if (failed.length) {
+        var first = failed[0].code;
+        var r = REGION_BY_CODE[first];
+        toast((r ? r.label : '일부 지역') + ' 데이터를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.');
+      }
+    });
+  }
+  function syncMarkersForDesired(desired) {
+    // 로드된(캐시에 있는) 지역만 마커 생성
+    desired.forEach(function (code) {
+      if (markersByCode[code]) return;
+      var sh = shardCache.get(code);
+      if (!sh) return;
+      var ms = [], its = [];
+      for (var i = 0; i < sh.items.length; i++) {
+        var it = sh.items[i];
+        var m = new kakao.maps.Marker({ position: new kakao.maps.LatLng(it.lat, it.lon), clickable: true });
+        (function (item) {
+          kakao.maps.event.addListener(m, 'click', function () {
+            if (Date.now() - lastDragEndAt < 350) return;
+            lastMarkerClickAt = Date.now();
+            selectItem(item.id, { pan: true });
+          });
+        })(it);
+        m.setImage(getMarkerImage(it, itemState(it), false));
+        m.setZIndex(1);
+        ms.push(m); its.push(it);
+      }
+      markersByCode[code] = { markers: ms, items: its };
+    });
+    rebuildActiveMarkers();
+  }
+  function passFilter(it) {
+    if (!filt[it.layer]) return false;
+    if (favOnly && !favs[it.id]) return false;
+    return true;
+  }
+  function rebuildActiveMarkers() {
+    if (!clusterer) return;
+    if (activeMarkers.length) { try { clusterer.removeMarkers(activeMarkers); } catch (e) {} }
+    activeMarkers = []; activeItems = []; markers = {};
+    Object.keys(markersByCode).forEach(function (code) {
+      var e = markersByCode[code];
+      for (var i = 0; i < e.items.length; i++) {
+        var it = e.items[i];
+        if (!passFilter(it)) continue;
+        var m = e.markers[i];
+        activeItems.push(it); activeMarkers.push(m);
+        markers[it.id] = { marker: m, item: it, visKey: '', sel: false };
+      }
+    });
+    if (activeMarkers.length) {
+      try { clusterer.addMarkers(activeMarkers); } catch (e) {}
+    }
+    updateMarkerStates(true);
+    syncChipUI();
+  }
+  function updateMarkerStates(force) {
+    var now = Date.now();
+    for (var i = 0; i < activeItems.length; i++) {
+      var it = activeItems[i];
+      var m = markers[it.id];
       if (!m) continue;
-      var vis = visualFor(m.item, now, parity);
-      var sel = (id === selectedId);
-      var key = vis + (sel ? '|s' : '') + (m.item.fav ? '|f' : '');
+      var st = itemState(it);
+      var sel = it.id === selectedId;
+      var key = st + (sel ? '|s' : '') + (favs[it.id] ? '|f' : '');
       if (!force && m.visKey === key) continue;
       m.visKey = key;
-      m.marker.setImage(getMarkerImage(m.item, vis, sel));
-      m.marker.setZIndex(sel ? 30 : (m.item.fav ? 5 : 1));
+      try {
+        m.marker.setImage(getMarkerImage(it, st, sel));
+        m.marker.setZIndex(sel ? 30 : (favs[it.id] ? 5 : 1));
+      } catch (e) {}
     }
   }
-
-  function refreshMarkerVisual(id, force) {
+  function refreshMarkerVisual(id) {
     var m = markers[id];
     if (!m) return;
-    var now = Date.now();
-    var parity = Math.floor(now / 450) % 2;
-    var vis = visualFor(m.item, now, parity);
-    var sel = (id === selectedId);
-    var key = vis + (sel ? '|s' : '') + (m.item.fav ? '|f' : '');
-    if (!force && m.visKey === key) return;
+    var it = m.item, now = Date.now();
+    var st = itemState(it);
+    var sel = id === selectedId;
+    var key = st + (sel ? '|s' : '') + (favs[id] ? '|f' : '');
     m.visKey = key;
-    m.marker.setImage(getMarkerImage(m.item, vis, sel));
-    m.marker.setZIndex(sel ? 30 : (m.item.fav ? 5 : 1));
-  }
-
-  /* ─────────── 필터 칩 ─────────── */
-  function updateFavCount() {
-    var n = 0;
-    for (var i = 0; i < items.length; i++) if (items[i].fav) n++;
-    setText($('favCnt'), n ? ' (' + n + ')' : '');
-    $('chipFav').setAttribute('aria-label', '즐겨찾기만 보기 (' + n + '곳)');
+    try {
+      m.marker.setImage(getMarkerImage(it, st, sel));
+      m.marker.setZIndex(sel ? 30 : (favs[id] ? 5 : 1));
+    } catch (e) {}
   }
   function syncChipUI() {
-    LAYER_ORDER.forEach(function (layer) {
-      var chip = $('chip' + layer.charAt(0).toUpperCase() + layer.slice(1));
-      if (!chip) return;
-      chip.classList.toggle('on', !!filt[layer]);
-      chip.setAttribute('aria-pressed', filt[layer] ? 'true' : 'false');
-    });
+    var chips = document.querySelectorAll('#chips .chip[data-f]');
+    for (var i = 0; i < chips.length; i++) {
+      var f = chips[i].getAttribute('data-f');
+      var on = !!filt[f];
+      chips[i].classList.toggle('on', on);
+      chips[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
     var cf = $('chipFav');
-    cf.classList.toggle('on', !!filt.favOnly);
-    cf.setAttribute('aria-pressed', filt.favOnly ? 'true' : 'false');
-  }
-  function setChipCounts(d) {
-    setText($('cntPed'), String(d.counts.pedSignal));
-    setText($('cntSig'), String(d.counts.signalGroups));
-    setText($('cntOsm'), String(d.counts.osmTotal));
-    setText($('cntNosig'), String(d.counts.noSignal));
-    updateFavCount();
-  }
-  function toggleLayer(layer) {
-    if (!map) return;
-    filt[layer] = !filt[layer];
-    applyFilters();
-    var n = layers[layer].length;
-    toast((filt[layer] ? '표시: ' : '숨김: ') + $('chip' + layer.charAt(0).toUpperCase() + layer.slice(1)).textContent.replace(/\s+/g, ' ').trim() + ' · ' + n + '곳');
-  }
-  function toggleFavFilter() {
-    if (!map) return;
-    if (!filt.favOnly) {
-      var n = 0;
-      for (var i = 0; i < items.length; i++) if (items[i].fav) n++;
-      if (!n) { toast('즐겨찾기가 아직 없어요. 신호를 열고 ★를 눌러 추가해 보세요.'); return; }
-      filt.favOnly = true;
-    } else {
-      filt.favOnly = false;
+    if (cf) {
+      cf.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
+      var n = Object.keys(favs).length;
+      setText($('favCnt'), n ? ' ' + n : '');
     }
-    applyFilters();
-    toast(filt.favOnly ? '★ 즐겨찾기만 보는 중' : '전체 표시로 돌아왔어요');
   }
+  function setText(el, txt) { if (el && el._t !== txt) { el._t = txt; el.textContent = txt; } }
 
-  /* ─────────── 하단 시트 ─────────── */
-  function row(label, value, wide) {
-    if (value === undefined || value === null || value === '') return '';
-    return '<div class="off-cell' + (wide ? ' wide' : '') + '"><div class="k">' + esc(label) + '</div><div class="v">' + esc(String(value)) + '</div></div>';
-  }
-
-  function renderOfficial(it) {
-    var el = $('shOfficial');
-    var html = '';
-    if (it.type === 'crosswalk') {
-      var c = it.raw;
-      html += '<div class="off-title"><b>공식 데이터 · 횡단보도</b><span>전북특별자치도 · 기준일 ' + esc(c.baseDate || '') + '</span></div><div class="off-grid">';
-      html += row('보행신호기', yn(c.ped));
-      html += row('유형', c.type);
-      html += row('횡단보도 길이', isNum(c.lengthM) ? c.lengthM + 'm' : '');
-      html += row('횡단보도 폭', isNum(c.widthM) ? c.widthM + 'm' : '');
-      html += row('차로 수', isNum(c.lanes) ? c.lanes + '차로' : '');
-      html += row('안전섬', yn(c.island));
-      html += row('무단경사로', yn(c.curbRamp));
-      html += row('점자블록', yn(c.braille));
-      html += row('고원식', yn(c.raised));
-      html += row('자전거횡단도', yn(c.bike));
-      html += row('관리기관', c.manager);
-      if (c.roadAddr) html += row('도로명주소', c.roadAddr, true);
-      html += '</div>';
-      if (c.nearSignal && byId['s-' + c.nearSignal]) {
-        var ns = byId['s-' + c.nearSignal], s = ns.raw;
-        html += '<div class="near-sig"><div class="ns-head"><span>가까운 신호등 그룹(참고) · ' + esc(s.no) + '번</span>' +
-          '<button type="button" class="ns-btn" data-jump="' + esc(ns.id) + '">보기</button></div>' +
-          '<div class="ns-body">' + esc(ns.title) + ' · 약 ' + c.nearSignalM + 'm<br>' +
-          '잔여시간 표시기 ' + yn(s.countdownTimer) + ' · 음향신호기 ' + yn(s.audibleSignal) + ' · 눌림버튼 ' + yn(s.pedPushButton) + ' · 심야점멸 ' + (s.nightBlink ? esc(s.nightBlinkStart + '~' + s.nightBlinkEnd) : '없음') +
-          '</div></div>';
-      }
-      if (!c.ped) {
-        html += '<div class="osm-note">무신호 횡단보도예요. 공식 자료에 보행신호기가 없는 곳이라 타이머를 표시하지 않습니다.</div>';
-      }
-    } else if (it.type === 'signal') {
-      var g = it.raw;
-      html += '<div class="off-title"><b>공식 데이터 · 신호등 그룹</b><span>전북특별자치도 · 기준일 ' + esc(g.baseDate || '') + '</span></div><div class="off-grid">';
-      html += row('관리번호', g.no + '번');
-      html += row('차량등', g.vehicleHeads + '기');
-      html += row('보행등', g.pedHeads + '기');
-      html += row('신호등 총수', g.heads + '기');
-      html += row('잔여시간 표시기', yn(g.countdownTimer));
-      html += row('음향신호기', yn(g.audibleSignal));
-      html += row('보행자 눌림버튼', yn(g.pedPushButton));
-      html += row('심야점멸', g.nightBlink ? (g.nightBlinkStart + ' ~ ' + g.nightBlinkEnd) : '없음');
-      html += row('교차로 유형', g.intersectionType);
-      html += row('도로 종류', g.roadKind);
-      html += row('제어 방식', g.control);
-      html += row('광원', g.lightSource);
-      html += row('신호 순서', g.sequence);
-      html += '</div>';
-      if (!it.timer) {
-        html += '<div class="osm-note">보행등이 없는 차량 신호 그룹이에요. 보행자 타이머를 표시하지 않습니다.</div>';
-      }
-    } else {
-      var o = it.raw;
-      html += '<div class="off-title"><b>OSM 보완 데이터</b><span>OpenStreetMap · 2026-12 현재</span></div><div class="off-grid">';
-      html += row('이름', o.name, true);
-      html += row('도로', o.road);
-      html += row('OSM ID', o.osmId);
-      html += row('공식 자료 최근접 거리', isNum(o.nearestOfficialM) ? o.nearestOfficialM + 'm' : '');
-      html += row('출처', 'OpenStreetMap (© OSM contributors)');
-      html += row('기준', '2021 공식 자료에 없음 (신설 추정)');
-      html += row('OSM 보완 구성', '횡단보도 ' + data.counts.osmCrosswalks + ' · 신호등 ' + data.counts.osmSignals + ' (전체 ' + data.counts.osmTotal + ')', true);
-      html += '</div>';
-      html += '<div class="osm-note">2021 공식 자료에 없는 신설 지점이에요. 보행신호 유무를 현장에서 확인해 주세요. 신호 초는 예시값입니다.</div>';
-    }
-    el.innerHTML = html;
-  }
-
-  function renderSheet() {
-    var it = selItem();
-    if (!it) return;
-    setText($('shKind'), kindLabel(it));
-    setText($('shTitle'), it.title);
-    setText($('shJibun'), it.jibun || '');
-    setText($('shDist'), lastPos ? ' · 내 위치에서 ' + fmtDist(haversine(lastPos.lat, lastPos.lon, it.lat, it.lon)) : '');
-    var fb = $('shFav');
-    fb.classList.toggle('on', !!it.fav);
-    fb.setAttribute('aria-pressed', it.fav ? 'true' : 'false');
-    fb.setAttribute('aria-label', it.fav ? '즐겨찾기 해제' : '즐겨찾기 추가');
-    fb.innerHTML = it.fav
-      ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.68 5.7 6.2.76-4.58 4.28 1.2 6.14L12 17.04l-5.5 3.04 1.2-6.14L3.12 9.66l6.2-.76z"/></svg>'
-      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.68 5.7 6.2.76-4.58 4.28 1.2 6.14L12 17.04l-5.5 3.04 1.2-6.14L3.12 9.66l6.2-.76z"/></svg>';
-
-    var board = $('board');
-    if (!it.timer) {
-      board.setAttribute('data-stage', 'none');
-      setText($('shStage'), noTimerStage(it));
-      setText($('shCount'), '—');
-      setText($('shNext'), noTimerLine(it));
-      setText($('shSub'), '공식 자료(2021) 기준');
-    } else {
-      updateSheetLive(Date.now());
-    }
-    renderBadge($('shBadge'), $('shMeta'), it);
-    renderOfficial(it);
-    $('sheetFoot').hidden = !it.timer;
-    $('soonBadge').hidden = true;
-    updateHistCount();
-    if (sheetTab === 'history') renderHistory();
-  }
-  function updateSheetLive(now) {
-    var it = selItem();
-    if (!it || !it.timer) return;
-    var st = stateAt(it, now);
-    var board = $('board');
-    if (board.getAttribute('data-stage') !== st.stage) board.setAttribute('data-stage', st.stage);
-    setText($('shStage'), STAGE_LABEL[st.stage]);
-    setText($('shCount'), String(Math.max(0, Math.ceil(st.remainMs / 1000))));
-    setText($('shNext'), '다음 초록까지 ' + fmtMMSS(st.toGreenMs));
-    setText($('shSub'), subText(it, st));
-  }
-
-  function openSheet() {
-    sheetOpen = true;
-    $('sheet').classList.add('open');
-    $('sheet').setAttribute('aria-hidden', 'false');
-    document.body.classList.add('sheet-open');
-    positionDrawerTab();
-    setTimeout(positionDrawerTab, 320);
-  }
-  function closeSheet() {
-    sheetOpen = false;
-    $('sheet').classList.remove('open');
-    $('sheet').setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('sheet-open');
-    positionDrawerTab();
-    $('soonBadge').hidden = true;
-  }
-
-  function selectItem(id, opts) {
-    opts = opts || {};
-    var it = byId[id];
-    if (!it) return;
-    if (opts.reveal) {
-      var changed = false;
-      if (!filt[it.layer]) { filt[it.layer] = true; changed = true; }
-      if (filt.favOnly && !it.fav) { filt.favOnly = false; changed = true; }
-      if (changed) applyFilters();
-    }
-    if (drawerOpen) closeDrawer();
-    var prev = selectedId;
-    selectedId = id;
-    vibeFiredKey = '';
-    if (prev && markers[prev]) refreshMarkerVisual(prev, true);
-    if (markers[id]) refreshMarkerVisual(id, true);
-    prefetchHistory(id);
-    renderSheet();
-    openSheet();
-    if (opts.pan && map) {
-      if (map.getLevel() > 3) { try { map.setLevel(3); } catch (e) {} }
-      try { map.panTo(new kakao.maps.LatLng(it.lat, it.lon)); } catch (e) {}
-    }
-  }
-
-  function toggleFav(id) {
-    var it = byId[id];
-    if (!it) return;
-    it.fav = !it.fav;
-    try {
-      if (it.fav) localStorage.setItem(LS.fav + id, '1');
-      else localStorage.removeItem(LS.fav + id);
-    } catch (e) {}
-    updateFavCount();
-    if (markers[id]) refreshMarkerVisual(id, true);
-    if (selectedId === id && sheetOpen) renderSheet();
-    if (filt.favOnly) applyFilters();
-    toast(it.fav ? '★ 즐겨찾기에 추가했어요' : '즐겨찾기에서 뺐어요');
-  }
-
-  /* ─────────── 크게 보기 ─────────── */
-  function openFocus() {
-    var it = selItem();
-    if (!it) return;
-    focusOpen = true;
-    $('focus').hidden = false;
-    renderFocusStatic();
-    updateFocusLive(Date.now());
-  }
-  function closeFocus() {
-    focusOpen = false;
-    $('focus').hidden = true;
-  }
-  function renderFocusStatic() {
-    var it = selItem();
-    if (!it) return;
-    setText($('fcKind'), kindLabel(it));
-    setText($('fcTitle'), it.title);
-    renderBadge($('fcBadge'), null, it);
-    setText($('fcCalib'), calibShort(it, Date.now()));
-  }
-  function updateFocusLive(now) {
-    var it = selItem();
-    if (!it) return;
-    var card = $('focusCard');
-    if (!it.timer) {
-      if (card.getAttribute('data-stage') !== 'none') card.setAttribute('data-stage', 'none');
-      setText($('fcStageTxt'), noTimerStage(it));
-      setText($('fcNum'), '—');
-      setText($('fcNext'), noTimerLine(it));
-      $('fcSoon').hidden = true;
-      return;
-    }
-    var st = stateAt(it, now);
-    if (card.getAttribute('data-stage') !== st.stage) card.setAttribute('data-stage', st.stage);
-    setText($('fcStageTxt'), STAGE_LABEL[st.stage]);
-    setText($('fcNum'), String(Math.max(0, Math.ceil(st.remainMs / 1000))));
-    setText($('fcNext'), '다음 초록까지 ' + fmtMMSS(st.toGreenMs));
-  }
-
-  /* ─────────── 신호 조정 드로어 ─────────── */
-  function positionDrawerTab() {
-    var tab = $('drawerTab');
-    if (!tab) return;
-    var ctrls = $('mapCtrls');
-    var topbarBottom = $('topbar').getBoundingClientRect().bottom;
-    var th = tab.offsetHeight || 70;
-    var top;
-    if (sheetOpen) {
-      // 시트가 열리면 지도 버튼은 숨겨지므로 시트 위쪽에 바짝 붙인다
-      var sh = $('sheet').offsetHeight;
-      top = Math.round(window.innerHeight - sh - th - 10);
-      if (top < Math.round(topbarBottom + 10)) top = Math.round(topbarBottom + 10);
-    } else {
-      // 지도 버튼 레일 바로 아래 — 절대 겹치지 않게
-      var tb = ctrls ? ctrls.getBoundingClientRect().bottom : topbarBottom;
-      top = Math.round(tb + 12);
-    }
-    var maxTop = Math.round(window.innerHeight - th - 10);
-    if (maxTop > 0 && top > maxTop) top = maxTop;
-    tab.style.top = Math.max(8, top) + 'px';
-  }
-  function openDrawer() {
-    if (!map) return;
-    closeSheet();
-    drawerOpen = true;
-    var d = $('drawer');
-    d.classList.add('open');
-    d.setAttribute('aria-hidden', 'false');
-    $('drawerTab').setAttribute('aria-expanded', 'true');
-    document.body.classList.add('drawer-open');
-    $('drawerBackdrop').classList.add('show');
-    renderDrawer();
-  }
-  function closeDrawer() {
-    drawerOpen = false;
-    var d = $('drawer');
-    d.classList.remove('open');
-    d.setAttribute('aria-hidden', 'true');
-    $('drawerTab').setAttribute('aria-expanded', 'false');
-    document.body.classList.remove('drawer-open');
-    $('drawerBackdrop').classList.remove('show');
-  }
-  function renderDrawer() {
-    var it = selItem();
-    $('drEmpty').hidden = !!it;
-    $('drContent').hidden = !it;
-    var vos = document.querySelectorAll('.dr-timer');
-    for (var i = 0; i < vos.length; i++) vos[i].style.display = (it && it.timer) ? '' : 'none';
-    $('drNoTimer').hidden = !(it && !it.timer);
-    if (!it) { setText($('drTarget'), '선택한 신호 없음'); return; }
-    setText($('drTarget'), it.title + ' · ' + kindShort(it));
-    if (it.timer) {
-      setText($('drGreenV'), it.green + '초');
-      setText($('drRedV'), it.red + '초');
-    }
-    renderBadge($('drBadge'), $('drMeta'), it);
-    $('drReset').disabled = !it.timer;
-    $('drReset').style.display = (it.timer && !it.cloud) ? '' : 'none';
-    updateDrawerAuthHint();
-    if (swFor !== it.id) {
-      swFor = it.id;
-      swReset();
-    }
-    updateDrawerLive(Date.now());
-  }
-  function updateDrawerLive(now) {
-    var it = selItem();
-    if (!it) return;
-    var el = $('drState');
-    if (!it.timer) {
-      el.setAttribute('data-stage', 'none');
-      setText(el, noTimerStage(it));
-      setText($('drNext'), noTimerLine(it));
-      return;
-    }
-    var st = stateAt(it, now);
-    el.setAttribute('data-stage', st.stage);
-    setText(el, STAGE_LABEL[st.stage] + ' · ' + Math.max(0, Math.ceil(st.remainMs / 1000)) + '초');
-    setText($('drNext'), '다음 초록까지 ' + fmtMMSS(st.toGreenMs));
-  }
-
-  function quickSync(phase) {
-    var it = selItem();
-    if (!it) { toast('먼저 지도에서 신호를 선택하세요.'); return; }
-    if (!it.timer) { toast('보행신호가 없는 지점이라 시간을 맞출 수 없어요.'); return; }
-    gateEdit(function () {
-      var snap = snapshotOf(it);
-      snap.anchorMs = Date.now();
-      snap.anchorPhase = phase;
-      snap.measured = true;
-      snap.anchored = true;
-      commitSnapshot(it, snap, phase === 'green' ? '지금 초록 시작' : '지금 빨강 시작',
-        phase === 'green'
-          ? '지금 초록 시작에 맞췄어요 · ' + it.green + '초 카운트다운'
-          : '지금 빨강 시작에 맞췄어요 · ' + it.red + '초 카운트다운');
-    });
-  }
-  function nudge(key, d) {
-    var it = selItem();
-    if (!it || !it.timer) return;
-    var lim = LIMITS[key];
-    var v = clampInt(it[key] + d, lim[0], lim[1]);
-    if (v === it[key]) { toast((key === 'green' ? '초록' : '빨강') + ' 시간은 ' + lim[0] + '~' + lim[1] + '초 범위예요'); return; }
-    gateEdit(function () {
-      var snap = snapshotOf(it);
-      snap[key] = v;
-      if (key === 'green') snap.warnSec = clampWarnSec(snap.warnSec, snap.green);
-      commitSnapshot(it, snap,
-        (key === 'green' ? '초록 ' : '빨강 ') + (d > 0 ? '+' : '') + d + '초',
-        (key === 'green' ? '초록' : '빨강') + ' ' + snap[key] + '초' + (snap.anchored ? '' : ' (예시값 조정)'));
-    });
-  }
-  function resetDemo() {
-    var it = selItem();
-    if (!it) return;
-    if (it.cloud) {
-      toast('모두에게 공유 중인 보정값이에요 · 새로 맞추거나 되돌리기로 바꿀 수 있어요.');
-      return;
-    }
-    try { localStorage.removeItem(LS.cfg + it.id); } catch (e) {}
-    it.green = DEFAULT_GREEN; it.red = DEFAULT_RED; it.crossSec = DEFAULT_CROSS;
-    it.warnSec = blinkSecOf({ green: DEFAULT_GREEN });
-    it.anchorMs = BASE_ANCHOR + it.idx * 11000; it.anchorPhase = 'green';
-    it.measured = false; it.anchored = false; it.syncCount = 0; it.stored = false;
-    it.cloud = false; it.tempOnly = false; it.editorNick = ''; it.updatedAt = '';
-    refreshItem(it);
-    toast('예시값으로 되돌렸어요 · 초록 ' + DEFAULT_GREEN + '초 · 빨강 ' + DEFAULT_RED + '초');
-  }
-  function refreshItem(it) {
-    if (!it) return;
-    refreshMarkerVisual(it.id, true);
-    if (selectedId !== it.id) return;
-    if (focusOpen) { renderFocusStatic(); updateFocusLive(Date.now()); }
-    if (sheetOpen) renderSheet();
-    if (drawerOpen) renderDrawer();
-  }
-
-  /* ─────────── 스톱워치 ─────────── */
-  function swUpdateUI() {
-    var st = $('swStart'), lap = $('swLap'), ap = $('swApply'), rs = $('swReset'), note = $('swNote');
-    if (!st) return;
-    st.disabled = sw.running;
-    setText(st, sw.running ? '측정 중…' : (sw.lap1Ms != null ? '다시 시작' : '스톱워치 시작'));
-    lap.disabled = !(sw.running && sw.lap1Ms == null);
-    ap.disabled = !(sw.lap1Ms != null);
-    rs.disabled = !(sw.running || sw.lap1Ms != null);
-    if (sw.lap1Ms != null) {
-      setText(note, '초록 ' + fmtSw(sw.lap1Ms) + ' 측정됨. 빨강이 끝나고 다시 초록이 켜지는 순간 ‘주기 적용’을 누르세요.');
-    } else if (sw.running) {
-      setText(note, '측정 중… 빨강으로 바뀌는 순간 ‘초록 끝’을 누르세요.');
-    } else {
-      setText(note, '초록이 켜지는 순간 ‘스톱워치 시작’ → 빨강으로 바뀌면 ‘초록 끝’ → 다시 초록이 켜지면 ‘주기 적용’. 잰 값이 이 신호의 초록·빨강 시간이 돼요.');
-    }
-  }
-  function swReset() {
-    sw.running = false; sw.startMs = 0; sw.lap1Ms = null;
-    setText($('swTime'), '0.0초');
-    swUpdateUI();
-  }
-  function swStartClick() {
-    var it = selItem();
-    if (!it || !it.timer) { toast('보행신호가 있는 지점에서만 스톱워치를 쓸 수 있어요.'); return; }
-    if (sw.running) return;
-    sw.running = true; sw.startMs = Date.now(); sw.lap1Ms = null;
-    setText($('swTime'), '0.0초');
-    swUpdateUI();
-  }
-  function swLapClick() {
-    if (!sw.running || sw.lap1Ms != null) return;
-    sw.lap1Ms = Date.now() - sw.startMs;
-    swUpdateUI();
-  }
-  function swApplyClick() {
-    if (sw.lap1Ms == null) return;
-    var it = selItem();
-    if (!it || !it.timer) return;
-    var total = Date.now() - sw.startMs;
-    var redMs = total - sw.lap1Ms;
-    if (redMs < 2000) { toast('빨강 구간을 조금 더 잰 뒤 ‘주기 적용’을 눌러 주세요.'); return; }
-    var g = clampInt(Math.round(sw.lap1Ms / 1000), LIMITS.green[0], LIMITS.green[1]);
-    var r = clampInt(Math.round(redMs / 1000), LIMITS.red[0], LIMITS.red[1]);
-    gateEdit(function () {
-      var snap = snapshotOf(it);
-      snap.green = g; snap.red = r;
-      snap.warnSec = clampWarnSec(blinkSecOf({ green: g }), g);
-      snap.anchorMs = Date.now(); snap.anchorPhase = 'green';
-      snap.measured = true; snap.anchored = true;
-      commitSnapshot(it, snap, '스톱워치 실측', '실측 완료 · 초록 ' + g + '초 · 빨강 ' + r + '초', function () { swReset(); });
-    });
-  }
-  function updateStopwatch(now) {
-    if (!sw.running) return;
-    setText($('swTime'), fmtSw(now - sw.startMs));
-  }
-
-  /* ─────────── 진동 · 곧 초록불 ─────────── */
-  function checkSoon(now) {
-    var sb = $('soonBadge'), fs = $('fcSoon');
-    var it = selItem();
-    var soon = false;
-    if (vibeOn && it && it.timer) {
-      var st = stateAt(it, now);
-      soon = st.stage === 'red' && st.toGreenMs <= 5000 && st.toGreenMs > 0;
-      if (soon) {
-        var cyc = (it.green + it.red) * 1000;
-        var ci = Math.floor((now - it.anchorMs) / cyc);
-        var key = it.id + '|' + ci;
-        if (vibeFiredKey !== key) {
-          vibeFiredKey = key;
-          try { if (navigator.vibrate) navigator.vibrate([160, 80, 160]); } catch (e) {}
-          toast('곧 초록불! 5초 안에 초록으로 바뀌어요.');
-        }
-      }
-    }
-    if (sb) sb.hidden = !(soon && sheetOpen);
-    if (fs) fs.hidden = !(soon && focusOpen);
-  }
-  function setVibe(on) {
-    vibeOn = !!on;
-    try { localStorage.setItem(LS.vibe, vibeOn ? '1' : '0'); } catch (e) {}
-    $('vibeToggle').setAttribute('aria-checked', vibeOn ? 'true' : 'false');
-    if (!vibeOn) {
-      $('soonBadge').hidden = true;
-      $('fcSoon').hidden = true;
-    }
-  }
-
-  /* ─────────── 메인 틱 ─────────── */
-  function tick() {
-    var now = Date.now();
-    var parity = Math.floor(now / 450) % 2;
-    updateMarkerStates(now, parity, false);
-    if (sheetOpen && selItem()) updateSheetLive(now);
-    if (focusOpen && selItem()) updateFocusLive(now);
-    if (drawerOpen) updateDrawerLive(now);
-    if (sw.running) updateStopwatch(now);
-    checkSoon(now);
-  }
-  function startTick() {
-    if (tickTimer) clearInterval(tickTimer);
-    tickTimer = setInterval(tick, 100);
-    tick();
-  }
-
-  /* ─────────── 위치 ─────────── */
-  function makeMeOverlay(lat, lon) {
-    if (meOverlay) {
-      try { meOverlay.setPosition(new kakao.maps.LatLng(lat, lon)); } catch (e) {}
-      return;
-    }
-    var el = document.createElement('div');
-    el.className = 'me-dot';
-    el.innerHTML = '<span class="me-pulse"></span><span class="me-core"></span>';
-    meOverlay = new kakao.maps.CustomOverlay({
-      position: new kakao.maps.LatLng(lat, lon),
-      content: el, xAnchor: 0.5, yAnchor: 0.5, zIndex: 25
-    });
-    try { meOverlay.setMap(map); } catch (e) {}
-  }
-  function geoErrToast(err) {
-    var code = err && err.code;
-    var msg = code === 1 ? '위치 권한이 거부돼 있어요. 브라우저 설정에서 위치를 허용해 주세요.'
-      : code === 2 ? '현재 위치를 확인할 수 없어요.'
-      : code === 3 ? '위치 확인 시간이 초과됐어요.'
-      : '위치를 가져오지 못했어요.';
-    toast(msg);
-  }
-  function onWatchPos(pos) {
-    var lat = pos.coords.latitude, lon = pos.coords.longitude;
-    var first = !lastPos;
-    lastPos = { lat: lat, lon: lon };
-    if (!map) return;
-    makeMeOverlay(lat, lon);
-    if (first) {
-      if (map.getLevel() > 3) { try { map.setLevel(3); } catch (e) {} }
-      try { map.panTo(new kakao.maps.LatLng(lat, lon)); } catch (e) {}
-    }
-    if (sheetOpen) renderSheet();
-  }
-  function onWatchErr(err) {
-    geoErrToast(err);
-    if (err && err.code === 1) stopTracking();
-  }
-  function startTracking() {
-    if (!navigator.geolocation) { toast('이 브라우저에서는 위치 기능을 사용할 수 없어요.'); return; }
-    if (!map) return;
-    tracking = true;
-    $('locBtn').classList.add('on');
-    $('locBtn').setAttribute('aria-pressed', 'true');
-    toast('내 위치를 따라가는 중… 다시 누르면 꺼져요');
-    try {
-      geoWatchId = navigator.geolocation.watchPosition(onWatchPos, onWatchErr, { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 });
-    } catch (e) { stopTracking(); toast('위치 기능을 시작하지 못했어요.'); }
-  }
-  function stopTracking() {
-    tracking = false;
-    if (geoWatchId != null && navigator.geolocation) {
-      try { navigator.geolocation.clearWatch(geoWatchId); } catch (e) {}
-    }
-    geoWatchId = null;
-    $('locBtn').classList.remove('on');
-    $('locBtn').setAttribute('aria-pressed', 'false');
-    if (meOverlay) { try { meOverlay.setMap(null); } catch (e) {} meOverlay = null; }
-  }
-  function toggleTracking() {
-    if (tracking) stopTracking(); else startTracking();
-  }
-
-  function runNearest() {
-    if (!lastPos) return;
-    var best = null, bd = Infinity;
-    for (var i = 0; i < activeIds.length; i++) {
-      var it = byId[activeIds[i]];
-      if (!it) continue;
-      var d = haversine(lastPos.lat, lastPos.lon, it.lat, it.lon);
-      if (d < bd) { bd = d; best = it; }
-    }
-    if (!best) { toast('표시 중인 지점이 없어요. 필터를 켜 주세요.'); return; }
-    selectItem(best.id, { pan: true });
-    toast('가장 가까운 곳 · ' + best.title + ' (' + fmtDist(bd) + ')');
-  }
-  function findNearest() {
-    if (!map) return;
-    if (lastPos) { runNearest(); return; }
-    if (!navigator.geolocation) { toast('이 브라우저에서는 위치 기능을 사용할 수 없어요.'); return; }
-    toast('현재 위치를 확인하는 중…');
-    pendingNear = true;
-    try {
-      navigator.geolocation.getCurrentPosition(function (pos) {
-        pendingNear = false;
-        lastPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-        makeMeOverlay(lastPos.lat, lastPos.lon);
-        runNearest();
-      }, function (err) {
-        pendingNear = false;
-        geoErrToast(err);
-      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 });
-    } catch (e) {
-      pendingNear = false;
-      toast('위치 기능을 시작하지 못했어요.');
-    }
-  }
-
-  /* ─────────── 클라우드(Supabase) · 로그인 · 실시간 공유 ─────────── */
-  function readCloudConfig() {
-    var mu = document.querySelector('meta[name="supabase-url"]');
-    var mk = document.querySelector('meta[name="supabase-anon-key"]');
-    var u = mu ? String(mu.getAttribute('content') || '').trim() : '';
-    var k = mk ? String(mk.getAttribute('content') || '').trim() : '';
-    if (!u || !k) return null;
-    if (u.indexOf('__') !== -1 || k.indexOf('__') !== -1) return null;
-    if (!/^https:\/\/[^\s/]+/i.test(u)) return null;
-    return { url: u.replace(/\/+$/, ''), key: k };
-  }
-  function nickFromUser(u) {
-    var meta = (u && u.user_metadata) || {};
-    var n = String(meta.nickname || meta.nick || '').trim();
-    if (!n) n = '이웃' + String((u && u.id) || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 4);
-    return n.slice(0, 20);
-  }
-  function applySession(session) {
-    var u = (session && session.user) ? session.user : null;
-    auth.user = u || null;
-    auth.nick = u ? nickFromUser(u) : '';
-  }
-  /* ── 이메일 인증 링크 복귀 처리 ── */
-  function authParams(str) {
-    var o = {};
-    if (!str) return o;
-    String(str).replace(/^[#?]/, '').split('&').forEach(function (kv) {
-      if (!kv) return;
-      var i = kv.indexOf('=');
-      var k = i < 0 ? kv : kv.slice(0, i);
-      var v = i < 0 ? '' : kv.slice(i + 1);
-      try { k = decodeURIComponent(k.replace(/\+/g, ' ')); } catch (e) {}
-      try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) {}
-      if (k && o[k] == null) o[k] = v;
-    });
-    return o;
-  }
-  function readAuthRedirect() {
-    var hp = authParams(location.hash || '');
-    var qp = authParams(location.search || '');
-    function pick(k) { return hp[k] != null ? hp[k] : (qp[k] != null ? qp[k] : ''); }
-    var err = pick('error'), errCode = pick('error_code'), errDesc = pick('error_description');
-    var type = pick('type');
-    var cred = !!(pick('access_token') || pick('code') || pick('token_hash'));
-    var info = {
-      has: false, ok: false,
-      error: !!(err || errCode || errDesc),
-      errCode: errCode || err, errDesc: errDesc, type: type, hasCred: cred
-    };
-    if (info.error || type || cred) info.has = true;
-    info.ok = !info.error && (!!type || cred);
-    return info;
-  }
-  function clearAuthUrl() {
-    try {
-      var q = location.search || '';
-      var cleaned = q.replace(/([?&])(code|type|token_hash|error|error_code|error_description|access_token|refresh_token)=[^&]*/g, '$1')
-        .replace(/[?&]+$/, '').replace(/[?]&/, '?');
-      var target = location.pathname + (cleaned && cleaned !== '?' ? cleaned : '');
-      // '#'만 남은 주소까지 포함해 깨끗한 주소와 다르면 정리한다
-      if (location.href !== location.origin + target) history.replaceState(null, '', target);
-    } catch (e) {}
-  }
-  function showAuthNotice(kind) {
-    authNoticeShown = true;
-    authRedirect = null;
-    var el = $('authNotice');
-    if (!el) return;
-    clearTimeout(authNoticeTimer);
-    var ok = kind === 'ok';
-    el.classList.remove('ok', 'err', 'show');
-    el.classList.add(ok ? 'ok' : 'err');
-    el.setAttribute('role', ok ? 'status' : 'alert');
-    setText($('anTitle'), ok ? '이메일 인증이 완료되었습니다!' : '인증 링크가 만료되었거나 이미 사용되었어요.');
-    setText($('anBody'), ok ? '이제 로그인된 상태로 신호 초를 바로 맞출 수 있어요.' : '다시 로그인하거나 인증 메일을 재요청해 주세요.');
-    var nk = $('anNick');
-    if (nk) {
-      if (ok && auth.user) { nk.textContent = auth.nick + '님으로 로그인됐어요'; nk.hidden = false; }
-      else nk.hidden = true;
-    }
-    $('anOk').hidden = !ok;
-    $('anLogin').hidden = ok;
-    el.hidden = false;
-    document.body.classList.add('an-open');
-    void el.offsetWidth;
-    el.classList.add('show');
-    if (ok) authNoticeTimer = setTimeout(hideAuthNotice, 7000);
-  }
-  function hideAuthNotice() {
-    clearTimeout(authNoticeTimer);
-    var el = $('authNotice');
-    if (!el) return;
-    el.classList.remove('show');
-    document.body.classList.remove('an-open');
-    setTimeout(function () { if (el && !el.classList.contains('show')) el.hidden = true; }, 240);
-  }
-  function resolveAuthRedirect(hasSession) {
-    if (!authRedirect || !authRedirect.has || authNoticeShown) { authRedirect = null; clearAuthUrl(); return; }
-    if (authRedirect.ok && hasSession) showAuthNotice('ok');
-    else showAuthNotice('err');
-    // supabase-js가 해시를 늦게 지우며 '#'만 남기는 경우까지 정리
-    clearAuthUrl();
-    setTimeout(clearAuthUrl, 150);
-    setTimeout(clearAuthUrl, 700);
-  }
-
-  function initCloud() {
-    var c = readCloudConfig();
-    if (!c) return;
-    CFG.url = c.url; CFG.key = c.key;
-    if (!(window.supabase && typeof window.supabase.createClient === 'function')) {
-      CFG.libMissing = true;
-      return;
-    }
-    try {
-      sb = window.supabase.createClient(CFG.url, CFG.key, {
-        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+  /* ─────────── 검색 ─────────── */
+  var searchEntries = [], searchResults = [], searchIdx = -1, searchOpen = false;
+  function buildSearchEntries() {
+    searchEntries = [{ type: 'all', label: '대한민국 전체', sub: '전국 개요로 돌아가기', cnt: INDEX.totals.items, ico: 'all' }];
+    REGIONS.forEach(function (r) {
+      searchEntries.push({
+        type: 'region', code: r.code, label: r.label, sub: r.sido + ' ' + r.sigungu,
+        cnt: r.total, locked: !!r.locked, legacy: !!r.legacy,
+        keys: (r.label + ' ' + r.sido + ' ' + r.sigungu + (r.legacy ? ' 에코시티 전주' : '')).toLowerCase().replace(/\s+/g, '')
       });
-      CFG.ready = true;
-    } catch (e) {
-      sb = null; CFG.libMissing = true;
-      return;
-    }
-    sb.auth.onAuthStateChange(function (evt, session) {
-      applySession(session || null);
-      setTimeout(function () {
-        updateAuthUI();
-        updateDrawerAuthHint();
-        if (sheetOpen && sheetTab === 'history') renderHistory();
-      }, 0);
-      if (session && authRedirect && authRedirect.has && !authNoticeShown &&
-          (evt === 'SIGNED_IN' || evt === 'USER_UPDATED' || evt === 'INITIAL_SESSION')) {
-        setTimeout(function () { resolveAuthRedirect(!!session); }, 0);
-      }
-    });
-    sb.auth.getSession().then(function (res) {
-      var s = res && res.data && res.data.session;
-      if (s) {
-        applySession(s);
-        updateAuthUI();
-        updateDrawerAuthHint();
-      }
-      if (!authRedirect || !authRedirect.has) return;
-      if (s) {
-        resolveAuthRedirect(true);
-      } else if (authRedirect.error) {
-        setTimeout(function () { resolveAuthRedirect(!!(auth.user && sb)); }, 0);
-      } else {
-        // 해시·코드 세션 파싱이 아직 끝나지 않았을 수 있어 잠깐 기다렸다가 판단한다.
-        setTimeout(function () { resolveAuthRedirect(!!(auth.user && sb)); }, 1200);
-      }
-    }).catch(function () {
-      if (authRedirect && authRedirect.has) setTimeout(function () { resolveAuthRedirect(!!(auth.user && sb)); }, 300);
     });
   }
-  function updateAuthUI() {
-    var b = $('authBtn'), nk = $('authNick'), lo = $('authLogout');
-    if (!b || !nk || !lo) return;
-    var logged = !!(auth.user && sb);
-    b.hidden = logged;
-    nk.hidden = !logged;
-    lo.hidden = !logged;
-    if (logged) {
-      nk.textContent = auth.nick;
-      nk.title = auth.nick + '님으로 로그인됨 · 다른 사용자에게는 이 닉네임만 보여요';
-    }
-  }
-  function updateDrawerAuthHint() {
-    var el = $('drAuthHint');
-    if (!el) return;
-    el.classList.remove('signed', 'offline');
-    if (!sb) {
-      el.classList.add('offline');
-      el.textContent = CFG.libMissing
-        ? '로그인 모듈을 불러오지 못했어요 · 지금은 내 폰에만 임시로 저장돼요.'
-        : '클라우드 미설정 · 지금은 내 폰에만 임시로 저장돼요.';
-    } else if (auth.user) {
-      el.classList.add('signed');
-      el.textContent = auth.nick + '님으로 로그인됨 · 저장하면 모두에게 실시간으로 공유돼요.';
-    } else {
-      el.textContent = '로그인하고 맞추면 모두에게 실시간으로 공유돼요. (둘러보기는 로그인 없이도 자유)';
-    }
-  }
-
-  /* ── 클라우드 데이터 ── */
-  function cloudRowSig(row) {
-    return [row.green_sec, row.red_sec, row.warn_sec, row.phase_epoch_ms, row.phase].join('|');
-  }
-  function itemSig(it) {
-    return [it.green, it.red, it.warnSec, it.anchorMs, it.anchorPhase].join('|');
-  }
-  function cloudStart() {
-    if (!sb) return;
-    startRealtime();
-    if (cloud.statesRequested) return;
-    cloud.statesRequested = true;
-    sb.from('signal_states').select('*').then(function (res) {
-      if (res && res.error) { cloud.statesRequested = false; return; }
-      var rows = (res && res.data) || [];
-      for (var i = 0; i < rows.length; i++) applyCloudRow(rows[i]);
-    }).catch(function () { cloud.statesRequested = false; });
-  }
-  function startRealtime() {
-    if (!sb || cloud.channel) return;
-    try {
-      cloud.channel = sb.channel('eco-signal-live')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_states' }, function (payload) { onRemoteState(payload); })
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'signal_edits' }, function (payload) { onRemoteEdit(payload); })
-        .subscribe(function (status) { cloud.connected = (status === 'SUBSCRIBED'); });
-    } catch (e) { cloud.channel = null; }
-  }
-  function applyCloudRow(row) {
-    if (!row || !row.id) return false;
-    var it = byId[row.id];
-    if (!it) return false;
-    var changed = itemSig(it) !== cloudRowSig(row) || !it.cloud || it.tempOnly;
-    it.green = clampInt(Number(row.green_sec), LIMITS.green[0], LIMITS.green[1]);
-    it.red = clampInt(Number(row.red_sec), LIMITS.red[0], LIMITS.red[1]);
-    it.warnSec = clampWarnSec(row.warn_sec, it.green);
-    it.anchorMs = Number(row.phase_epoch_ms);
-    it.anchorPhase = row.phase === 'red' ? 'red' : 'green';
-    it.measured = true;
-    it.anchored = true;
-    it.syncCount = Math.max(1, Math.round(Number(row.confirm_count) || 1));
-    it.cloud = true;
-    it.tempOnly = false;
-    it.editorNick = row.editor_nick ? String(row.editor_nick).slice(0, 20) : '';
-    it.updatedAt = row.updated_at || '';
-    persist(it);
-    refreshItem(it);
-    return changed;
-  }
-  function onRemoteState(payload) {
-    var row = payload && payload.new;
-    if (!row || !row.id) return;
-    var it = byId[row.id];
-    if (!it) return;
-    var isMine = !!(auth.user && row.updated_by === auth.user.id);
-    var changed = applyCloudRow(row);
-    if (isMine || !changed) return;
-    var title = it.title || it.road || '이 신호';
-    toast('방금 ' + (row.editor_nick || '누군가') + '님이 ' + title + ' 신호를 맞췄어요');
-  }
-  function onRemoteEdit(payload) {
-    var row = payload && payload.new;
-    if (!row || !row.signal_id) return;
-    var list = editsCache[row.signal_id];
-    if (list) {
-      var exists = false;
-      for (var i = 0; i < list.length; i++) {
-        if (String(list[i].edit_id) === String(row.edit_id)) { exists = true; break; }
-      }
-      if (!exists) {
-        list.push(row);
-        list.sort(function (a, b) {
-          var ta = Date.parse(a.created_at) || 0, tb = Date.parse(b.created_at) || 0;
-          if (tb !== ta) return tb - ta;
-          return (Number(b.edit_id) || 0) - (Number(a.edit_id) || 0);
-        });
-        editsCache[row.signal_id] = list.slice(0, 5);
-      }
-    }
-    if (selectedId === row.signal_id) {
-      updateHistCount();
-      if (sheetOpen && sheetTab === 'history') renderHistory();
-    }
-  }
-
-  /* ── 보정 기록(이력) ── */
-  function prefetchHistory(signalId) {
-    if (!sb || !signalId || editsCache[signalId] || editsLoading[signalId]) return;
-    editsLoading[signalId] = true;
-    sb.from('signal_edits')
-      .select('edit_id,signal_id,green_sec,red_sec,warn_sec,phase_epoch_ms,phase,editor_id,editor_nick,note,created_at')
-      .eq('signal_id', signalId)
-      .order('created_at', { ascending: false })
-      .order('edit_id', { ascending: false })
-      .limit(5)
-      .then(function (res) {
-        editsLoading[signalId] = false;
-        if (res && res.error) { editsError[signalId] = true; editsCache[signalId] = []; }
-        else { editsError[signalId] = false; editsCache[signalId] = (res && res.data) || []; }
-        if (selectedId === signalId) {
-          updateHistCount();
-          if (sheetOpen && sheetTab === 'history') renderHistory();
-        }
-      })
-      .catch(function () {
-        editsLoading[signalId] = false;
-        editsError[signalId] = true;
-        editsCache[signalId] = [];
-        if (selectedId === signalId && sheetOpen && sheetTab === 'history') renderHistory();
+  function renderSearchDrop(query) {
+    var q = String(query || '').toLowerCase().replace(/\s+/g, '');
+    var list;
+    if (!q) {
+      var picks = ['eco', '11590', '30200', '41110', '52130'];
+      list = [searchEntries[0]];
+      picks.forEach(function (code) {
+        var e = searchEntries.filter(function (x) { return x.code === code; })[0];
+        if (e) list.push(e);
       });
-  }
-  function refreshHistory(signalId) {
-    if (!sb || !signalId) return;
-    if (!editsCache[signalId] && !editsError[signalId]) return; // 한 번도 안 받은 신호는 그대로 둠
-    if (editsLoading[signalId]) { setTimeout(function () { refreshHistory(signalId); }, 250); return; }
-    delete editsCache[signalId];
-    editsError[signalId] = false;
-    prefetchHistory(signalId);
-  }
-  function fmtWhen(iso) {
-    var t = Date.parse(iso);
-    if (!isFinite(t)) return '';
-    var diff = Math.max(0, Date.now() - t);
-    if (diff < 10000) return '방금';
-    if (diff < 60000) return Math.max(1, Math.floor(diff / 1000)) + '초 전';
-    if (diff < 3600000) return Math.floor(diff / 60000) + '분 전';
-    var d = new Date(t), n = new Date();
-    var hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
-    if (d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()) return hm;
-    var y = new Date(n.getTime() - 86400000);
-    if (d.getFullYear() === y.getFullYear() && d.getMonth() === y.getMonth() && d.getDate() === y.getDate()) return '어제 ' + hm;
-    return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + hm;
-  }
-  function editMatchesState(it, e) {
-    if (!it || !it.cloud || it.tempOnly) return false;
-    return Number(e.green_sec) === it.green && Number(e.red_sec) === it.red &&
-      Number(e.phase_epoch_ms) === it.anchorMs && (e.phase === 'red' ? 'red' : 'green') === it.anchorPhase;
-  }
-  function updateHistCount() {
-    var el = $('histCount');
-    if (!el) return;
-    var list = selectedId ? editsCache[selectedId] : null;
-    el.textContent = (list && list.length) ? String(list.length) : '';
-  }
-  function renderHistory() {
-    var box = $('histList'), noteEl = $('histNote');
-    var it = selItem();
-    updateHistCount();
-    if (!box) return;
-    if (!it) { box.innerHTML = ''; if (noteEl) noteEl.textContent = ''; return; }
-    if (!sb) {
-      box.innerHTML = '<div class="hist-empty">보정 기록은 클라우드가 연결되면 여기에 보여요.<br>지금은 이 기기에만 임시로 저장됩니다.</div>';
-      if (noteEl) noteEl.textContent = '';
-      return;
+    } else {
+      list = searchEntries.filter(function (e) {
+        if (e.type === 'all') return ('대한민국전체전국개요'.indexOf(q) >= 0) || ('전체'.indexOf(q) >= 0);
+        return e.keys.indexOf(q) >= 0;
+      });
+      list.sort(function (a, b) {
+        if (a.type === 'all') return -1;
+        if (b.type === 'all') return 1;
+        var as = a.label.toLowerCase().replace(/\s+/g, '').indexOf(q) === 0 ? 0 : 1;
+        var bs = b.label.toLowerCase().replace(/\s+/g, '').indexOf(q) === 0 ? 0 : 1;
+        if (as !== bs) return as - bs;
+        if (a.legacy !== b.legacy) return a.legacy ? -1 : 1;
+        return b.cnt - a.cnt;
+      });
+      list = list.slice(0, 9);
     }
-    var list = editsCache[it.id];
-    if (!list) {
-      box.innerHTML = '<div class="hist-empty"><span class="spinner sm"></span>기록을 불러오는 중…</div>';
-      if (noteEl) noteEl.textContent = '';
-      prefetchHistory(it.id);
-      return;
-    }
+    searchResults = list; searchIdx = -1;
+    var drop = $('searchDrop');
+    clearNode(drop);
     if (!list.length) {
-      box.innerHTML = '<div class="hist-empty">' + (editsError[it.id] ? '기록을 불러오지 못했어요.<br>잠시 후 다시 열어 보세요.' : '아직 보정 기록이 없어요.<br>첫 실측을 남겨 보세요.') + '</div>';
-      if (noteEl) noteEl.textContent = '';
-      return;
-    }
-    var html = '';
-    for (var i = 0; i < list.length; i++) {
-      var e = list[i];
-      var cur = editMatchesState(it, e);
-      var nick = e.editor_nick || '이웃';
-      var phaseTxt = e.phase === 'red' ? '빨강 시작' : '초록 시작';
-      var anchor = new Date(Number(e.phase_epoch_ms));
-      var anchorTxt = isFinite(anchor.getTime())
-        ? (pad2(anchor.getHours()) + ':' + pad2(anchor.getMinutes()) + ':' + pad2(anchor.getSeconds())) : '';
-      html += '<div class="hist-item' + (cur ? ' current' : '') + '">' +
-        '<div class="hist-main">' +
-          '<div class="hist-top">' +
-            '<b class="hist-nick" title="' + esc(nick) + '">' + esc(nick) + '</b>' +
-            '<span class="hist-when">' + esc(fmtWhen(e.created_at)) + '</span>' +
-            (cur ? '<span class="hist-cur">지금 적용 중</span>' : '') +
-          '</div>' +
-          '<div class="hist-val">초록 <b class="hg">' + Number(e.green_sec) + '초</b> · 빨강 <b class="hr">' + Number(e.red_sec) + '초</b> · 점멸 ' + Number(e.warn_sec) + '초</div>' +
-          '<div class="hist-sub">' + (e.note ? esc(e.note) + ' · ' : '') + phaseTxt + (anchorTxt ? ' ' + anchorTxt + ' 기준' : '') + '</div>' +
-        '</div>' +
-        (cur ? '' : '<button type="button" class="hist-undo" data-edit="' + esc(String(e.edit_id)) + '">이 값으로 되돌리기</button>') +
-        '</div>';
-    }
-    box.innerHTML = html;
-    if (noteEl) {
-      noteEl.textContent = auth.user
-        ? '되돌리기를 누르면 이 값이 새 보정으로 저장되고 모두에게 공유돼요. (같은 신호는 10초에 한 번)'
-        : '되돌리기는 로그인하면 쓸 수 있어요. 누르면 로그인 창이 열려요.';
-    }
-  }
-  function onHistoryClick(ev) {
-    var btn = ev.target.closest ? ev.target.closest('.hist-undo') : null;
-    if (!btn) return;
-    var it = selItem();
-    if (!it) return;
-    var list = editsCache[it.id] || [];
-    var id = String(btn.getAttribute('data-edit'));
-    var target = null;
-    for (var i = 0; i < list.length; i++) {
-      if (String(list[i].edit_id) === id) { target = list[i]; break; }
-    }
-    if (!target) return;
-    gateEdit(function () {
-      var g = clampInt(Number(target.green_sec), LIMITS.green[0], LIMITS.green[1]);
-      var snap = {
-        green: g,
-        red: clampInt(Number(target.red_sec), LIMITS.red[0], LIMITS.red[1]),
-        warnSec: clampWarnSec(target.warn_sec, g),
-        anchorMs: Number(target.phase_epoch_ms),
-        anchorPhase: target.phase === 'red' ? 'red' : 'green',
-        measured: true,
-        anchored: true
-      };
-      commitSnapshot(it, snap, '되돌림 · ' + (target.editor_nick || '이전') + '님 값',
-        '이 값으로 되돌렸어요 · 초록 ' + snap.green + '초 · 빨강 ' + snap.red + '초');
-    });
-  }
-
-  /* ── 보정 저장(공유 또는 내 폰에만 임시) ── */
-  function snapshotOf(it) {
-    return {
-      green: it.green, red: it.red,
-      warnSec: it.warnSec || blinkSecOf({ green: it.green }),
-      anchorMs: it.anchorMs, anchorPhase: it.anchorPhase,
-      measured: !!it.measured, anchored: !!it.anchored
-    };
-  }
-  function applyLocalSnapshot(it, snap) {
-    it.green = clampInt(snap.green, LIMITS.green[0], LIMITS.green[1]);
-    it.red = clampInt(snap.red, LIMITS.red[0], LIMITS.red[1]);
-    it.warnSec = clampWarnSec(snap.warnSec, it.green);
-    it.anchorMs = snap.anchorMs;
-    it.anchorPhase = snap.anchorPhase === 'red' ? 'red' : 'green';
-    it.measured = !!snap.measured;
-    it.anchored = !!snap.anchored;
-  }
-  function anchoredSnapshot(it, snap, now) {
-    if (snap.anchored) return snap;
-    // 예시 주기에서 바로 ±조정한 경우: 지금 보이는 위상을 그대로 유지하도록 기준 시각을 지금으로 옮김
-    var st = stateAt(it, now);
-    var durMs = (st.phase === 'green' ? it.green : it.red) * 1000;
-    var elapsed = Math.max(0, durMs - st.remainMs);
-    var out = {};
-    for (var k in snap) out[k] = snap[k];
-    out.anchorPhase = st.phase;
-    out.anchorMs = Math.round(now - elapsed);
-    out.measured = true;
-    out.anchored = true;
-    return out;
-  }
-  function commitSnapshot(it, snap, note, okMsg, onDone) {
-    if (!it) return;
-    if (sb && auth.user) {
-      if (cloud.saving[it.id]) { toast('저장 중이에요… 잠시만요'); return; }
-      var payload = anchoredSnapshot(it, snap, Date.now());
-      cloud.saving[it.id] = true;
-      sb.rpc('save_signal_calibration', {
-        p_signal_id: it.id,
-        p_green_sec: payload.green,
-        p_red_sec: payload.red,
-        p_warn_sec: payload.warnSec,
-        p_phase_epoch_ms: payload.anchorMs,
-        p_phase: payload.anchorPhase,
-        p_nick: auth.nick,
-        p_note: note || null
-      }).then(function (res) {
-        cloud.saving[it.id] = false;
-        if (res && res.error) { handleSaveError(res.error); return; }
-        var row = (res && res.data) ? (Array.isArray(res.data) ? res.data[0] : res.data) : null;
-        if (row && row.id) {
-          applyCloudRow(row);
-        } else {
-          applyLocalSnapshot(it, payload);
-          it.cloud = true; it.tempOnly = false; it.editorNick = auth.nick;
-          persist(it); refreshItem(it);
-        }
-        // 내 저장도 기록 탭에 바로 반영되도록 목록을 새로 받아 온다 (실시간 이벤트와 중복은 edit_id로 걸러냄)
-        refreshHistory(it.id);
-        toast(okMsg);
-        if (onDone) onDone();
-      }).catch(function () {
-        cloud.saving[it.id] = false;
-        toast('저장하지 못했어요 · 인터넷 연결을 확인해 주세요.');
+      var empty = ce('div', 'sdi-empty');
+      empty.appendChild(ce('b', '', '검색 결과가 없어요.'));
+      empty.appendChild(document.createTextNode(' 시·군·구 이름(예: 유성구, 동작구, 에코시티)으로 찾아보세요.'));
+      drop.appendChild(empty);
+    } else {
+      list.forEach(function (e, i) {
+        var btn = ce('button', 'sdi');
+        btn.type = 'button'; btn.setAttribute('role', 'option'); btn.setAttribute('data-i', String(i));
+        var ico = ce('span', 'sdi-ico' + (e.type === 'all' ? ' all' : (e.legacy ? ' eco' : '')));
+        ico.innerHTML = e.type === 'all'
+          ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="M3.6 12h16.8M12 3.4c2.5 2.4 3.8 5.3 3.8 8.6s-1.3 6.2-3.8 8.6c-2.5-2.4-3.8-5.3-3.8-8.6S9.5 5.8 12 3.4Z"/></svg>'
+          : (e.legacy
+            ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s6.5-5.3 6.5-10.4A6.5 6.5 0 0 0 5.5 10.6C5.5 15.7 12 21 12 21Z"/><circle cx="12" cy="10.4" r="2.3"/></svg>'
+            : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.2 12 3l8 3.2v11.6L12 21l-8-3.2Z"/><path d="M4 6.2 12 9.4l8-3.2M12 9.4V21"/></svg>');
+        var main = ce('span', 'sdi-main');
+        main.appendChild(ce('span', 'sdi-label', e.label + (e.type === 'region' && e.locked ? ' · 실시간' : '')));
+        main.appendChild(ce('span', 'sdi-sub', e.sub));
+        var cnt = ce('span', 'sdi-cnt', e.type === 'all' ? fmtN(e.cnt) + '곳' : fmtN(e.cnt) + '곳');
+        btn.appendChild(ico); btn.appendChild(main); btn.appendChild(cnt);
+        btn.addEventListener('click', function () { chooseSearchEntry(e); });
+        drop.appendChild(btn);
       });
-      return;
     }
-    // 로그아웃 상태(내 폰에만 임시로 테스트): 공유하지 않고 이 기기에만 저장
-    applyLocalSnapshot(it, snap);
-    if (it.anchored) it.syncCount = (it.syncCount || 0) + 1;
-    it.tempOnly = true;
-    it.cloud = false;
-    it.editorNick = '';
-    persist(it);
-    refreshItem(it);
-    toast(okMsg + ' · 내 폰에만 임시 저장');
-    if (onDone) onDone();
+    drop.hidden = false;
+    searchOpen = true;
+    $('searchInput').setAttribute('aria-expanded', 'true');
   }
-  function handleSaveError(err) {
-    var msg = String((err && (err.message || err.error_description || err.details)) || '');
-    var code = String((err && (err.code || err.error_code)) || '');
-    if (msg.indexOf('RATE_LIMITED') === 0) { toast(msg.replace(/^RATE_LIMITED:\s*/, '')); return; }
-    if (msg.indexOf('AUTH_REQUIRED') === 0 || code === 'PGRST301' || code === 'PGRST303' || /jwt|not authenticated|token is expired/i.test(msg)) {
-      toast('로그인이 만료됐어요. 다시 로그인해 주세요.');
-      openLoginModal({ gate: false });
-      return;
-    }
-    if (msg.indexOf('BAD_RANGE') === 0 || msg.indexOf('BAD_NICKNAME') === 0 || msg.indexOf('BAD_SIGNAL') === 0) {
-      toast(msg.replace(/^[A-Z_]+:\s*/, '')); return;
-    }
-    if (/failed to fetch|networkerror|load failed/i.test(msg)) { toast('저장하지 못했어요 · 인터넷 연결을 확인해 주세요.'); return; }
-    toast('저장하지 못했어요 · 잠시 후 다시 시도해 주세요.');
+  function openSearch() { if (searchOpen) return; closeTransient('search'); renderSearchDrop($('searchInput').value); }
+  function closeSearch() {
+    if (!searchOpen) return;
+    searchOpen = false; searchIdx = -1;
+    $('searchDrop').hidden = true;
+    $('searchInput').setAttribute('aria-expanded', 'false');
   }
-  function gateEdit(fn) {
-    if (sb && auth.user) { fn(); return; }
-    pendingGate = fn;
-    openLoginModal({ gate: true });
+  function chooseSearchEntry(e) {
+    closeSearch();
+    if ($('searchInput')) { $('searchInput').value = e.label; $('searchInput').blur(); }
+    updateSearchClear();
+    if (e.type === 'all') { flyToKorea(); return; }
+    flyToRegion(e.code);
   }
-
-  /* ── 로그인 모달 ── */
-  function clearLoginMsg() {
-    var el = $('lmMsg');
-    if (!el) return;
-    el.hidden = true; el.className = 'lm-msg'; el.textContent = '';
+  function updateSearchClear() {
+    var has = !!$('searchInput').value;
+    $('searchClear').hidden = !has;
   }
-  function showLoginMsg(type, text) {
-    var el = $('lmMsg');
-    if (!el) return;
-    el.className = 'lm-msg ' + (type === 'ok' ? 'ok' : 'err');
-    el.textContent = text;
-    el.hidden = false;
+  function levelForBBox(r) {
+    if (r.legacy) return 4;
+    var latSpan = r.bbox[2] - r.bbox[0];
+    var lonSpan = (r.bbox[3] - r.bbox[1]) * Math.cos((r.center[0] * Math.PI) / 180);
+    var span = Math.max(latSpan, lonSpan);
+    var lv;
+    if (span <= 0.03) lv = 4;
+    else if (span <= 0.06) lv = 5;
+    else if (span <= 0.12) lv = 6;
+    else if (span <= 0.25) lv = 7;
+    else if (span <= 0.5) lv = 8;
+    else if (span <= 1.0) lv = 9;
+    else if (span <= 2.0) lv = 10;
+    else lv = 11;
+    // 넓은 화면에서는 같은 레벨이 더 넓게 보이므로 화면 폭에 맞춰 확대한다
+    var w = window.innerWidth || 390;
+    if (w > 500) lv -= Math.max(1, Math.round(Math.log(w / 390) / Math.log(2)));
+    return Math.max(2, lv);
   }
-  function setLoginBusy(b) {
-    authBusy = !!b;
-    var btn = $('lmSubmit');
-    if (!btn) return;
-    btn.disabled = !!b || !sb;
-    btn.textContent = b ? '잠시만요…' : (loginMode === 'up' ? '가입하고 시작하기' : '로그인');
-  }
-  function setLoginMode(mode) {
-    loginMode = (mode === 'up') ? 'up' : 'in';
-    var up = loginMode === 'up';
-    $('lmTabIn').classList.toggle('on', !up);
-    $('lmTabUp').classList.toggle('on', up);
-    $('lmTabIn').setAttribute('aria-selected', up ? 'false' : 'true');
-    $('lmTabUp').setAttribute('aria-selected', up ? 'true' : 'false');
-    $('lmTitle').textContent = up ? '회원가입' : '로그인';
-    $('lmSub').textContent = up
-      ? '닉네임과 이메일, 비밀번호만 정하면 바로 시작할 수 있어요.'
-      : '로그인하면 실측한 신호 시간이 모두에게 실시간으로 공유돼요.';
-    $('lmNickField').hidden = !up;
-    $('lmPwHint').textContent = up ? '6자 이상' : '';
-    $('lmPw').setAttribute('autocomplete', up ? 'new-password' : 'current-password');
-    var btn = $('lmSubmit');
-    if (btn) { btn.textContent = up ? '가입하고 시작하기' : '로그인'; btn.disabled = !sb || authBusy; }
-  }
-  function openLoginModal(opts) {
-    opts = opts || {};
-    var gate = !!opts.gate;
-    if (!gate) pendingGate = null;
-    $('lmGate').hidden = !gate;
-    var offline = !sb;
-    $('lmOffline').hidden = !offline;
-    if (offline) {
-      var b = $('lmOffline').querySelector('b'), s = $('lmOffline').querySelector('span');
-      if (b) b.textContent = CFG.libMissing ? '로그인 모듈을 불러오지 못했어요' : '아직 클라우드 로그인이 설정되지 않았어요';
-      if (s) s.textContent = CFG.libMissing
-        ? '인터넷 연결을 확인한 뒤 새로고침해 주세요. 지금은 내 폰에만 임시로 저장할 수 있어요.'
-        : '지금은 내 폰에만 임시로 저장할 수 있어요. 관리자가 Supabase를 연결하면 로그인과 실시간 공유가 켜져요.';
-    }
-    $('lmTemp').hidden = !gate && !offline;
-    $('lmSep').hidden = $('lmTemp').hidden;
-    $('lmEmail').disabled = offline;
-    $('lmPw').disabled = offline;
-    $('lmNick').disabled = offline;
-    clearLoginMsg();
-    setLoginMode(loginMode);
-    $('lmSubmit').disabled = offline;
-    $('loginModal').hidden = false;
-    document.body.classList.add('lm-open');
-    setTimeout(function () {
-      var f = offline ? $('lmTemp') : (loginMode === 'up' ? $('lmNick') : $('lmEmail'));
-      if (f && !f.hidden) { try { f.focus(); } catch (e) {} }
-    }, 60);
-  }
-  function closeLoginModal(keepPending) {
-    var m = $('loginModal');
-    if (m) m.hidden = true;
-    document.body.classList.remove('lm-open');
-    if (!keepPending) pendingGate = null;
-    clearLoginMsg();
-  }
-  function mapAuthError(err) {
-    var code = String((err && (err.code || err.error_code)) || '');
-    var msg = String((err && (err.message || err.error_description || err.msg)) || '');
-    var low = msg.toLowerCase();
-    if (code === 'invalid_credentials' || low.indexOf('invalid login credentials') !== -1) return '이메일 또는 비밀번호가 맞지 않아요.';
-    if (code === 'email_not_confirmed' || low.indexOf('email not confirmed') !== -1) return '이메일 인증을 아직 안 했어요. 받은 메일함의 확인 링크를 눌러 주세요.';
-    if (code === 'user_already_exists' || low.indexOf('already registered') !== -1 || low.indexOf('already been registered') !== -1) return '이미 가입된 이메일이에요. 로그인 탭에서 로그인해 주세요.';
-    if (code === 'weak_password' || low.indexOf('password should be at least') !== -1 || low.indexOf('password is too short') !== -1) return '비밀번호는 6자 이상으로 정해 주세요.';
-    if (code === 'over_email_send_rate_limit' || low.indexOf('rate limit') !== -1) return '잠깐! 요청이 너무 잦아요. 1~2분 뒤에 다시 시도해 주세요.';
-    if (code === 'validation_failed' || low.indexOf('unable to validate email') !== -1 || low.indexOf('invalid email') !== -1) return '이메일 형식이 올바르지 않아요.';
-    if (low.indexOf('failed to fetch') !== -1 || low.indexOf('networkerror') !== -1 || low.indexOf('load failed') !== -1) return '인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
-    if (low.indexOf('signups not allowed') !== -1 || low.indexOf('signup is disabled') !== -1) return '지금은 회원가입이 잠겨 있어요. 잠시 후 다시 시도해 주세요.';
-    return '문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
-  }
-  /* ── 닉네임 기본 금칙어 (클라이언트 1차 점검) ── */
-  var NICK_BANNED = [
-    '시발', '씨발', '씨빨', '시빨', '개새끼', '새끼', '병신', '미친놈', '미친년', '좆', '자지', '보지', '느금마', '니미', '엿먹', '창녀', '걸레', '개년', '호로',
-    'ㅅㅂ', 'ㅆㅂ', 'ㅂㅅ', 'ㅈㄴ',
-    'fuck', 'shit', 'bitch', 'cunt', 'asshole', 'nigger', 'faggot',
-    '관리자', '운영자', '운영팀', 'admin', 'administrator', 'moderator'
-  ];
-  function nickNormalize(s) {
-    return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣ㄱ-ㅎㅏ-ㅣ]/g, '');
-  }
-  function nickLooksBlocked(nick) {
-    var raw = String(nick || '').toLowerCase();
-    var flat = nickNormalize(raw).replace(/(.)\1+/g, '$1');  // 씨이발·ㅅㅣ발 같은 늘임표 축약
-    for (var i = 0; i < NICK_BANNED.length; i++) {
-      var w = NICK_BANNED[i];
-      if (raw.indexOf(w) !== -1 || flat.indexOf(w) !== -1) return true;
-    }
-    return false;
-  }
-  function submitLogin(ev) {
-    if (ev) ev.preventDefault();
-    if (authBusy || !sb) return;
-    var up = loginMode === 'up';
-    var email = $('lmEmail').value.trim();
-    var pw = $('lmPw').value;
-    var nick = $('lmNick').value.trim().replace(/\s+/g, ' ');
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      showLoginMsg('err', '이메일 주소를 확인해 주세요.');
-      try { $('lmEmail').focus(); } catch (e) {}
-      return;
-    }
-    if (!pw || pw.length < 6) {
-      showLoginMsg('err', '비밀번호는 6자 이상으로 정해 주세요.');
-      try { $('lmPw').focus(); } catch (e) {}
-      return;
-    }
-    if (up) {
-      if (!nick) {
-        showLoginMsg('err', '닉네임을 정해 주세요. 다른 사용자에게는 이 이름만 보여요.');
-        try { $('lmNick').focus(); } catch (e) {}
-        return;
+  function fitRegion(r) {
+    try {
+      map.setCenter(new kakao.maps.LatLng(r.center[0], r.center[1]));
+      var lv = levelForBBox(r);
+      map.setLevel(lv);
+      var fits = function(bb) {
+        return bb && bb.latMin <= r.bbox[0] + 0.002 && bb.latMax >= r.bbox[2] - 0.002 &&
+          bb.lonMin <= r.bbox[1] + 0.002 && bb.lonMax >= r.bbox[3] - 0.002;
+      };
+      var bb = currentBounds(), guard = 0;
+      while (!fits(bb) && lv < 14 && guard++ < 10) { lv++; map.setLevel(lv); bb = currentBounds(); }
+      guard = 0;
+      while (lv > 1 && guard++ < 10) {
+        map.setLevel(lv - 1);
+        var nb = currentBounds();
+        if (fits(nb)) { lv--; bb = nb; } else { map.setLevel(lv); break; }
       }
-      if (nick.length > 12) { showLoginMsg('err', '닉네임은 12자까지 쓸 수 있어요.'); return; }
-      if (nickLooksBlocked(nick)) {
-        showLoginMsg('err', '사용할 수 없는 닉네임이에요. 다른 닉네임을 정해 주세요.');
-        try { $('lmNick').focus(); } catch (e) {}
-        return;
-      }
-      if (nick.indexOf('@') !== -1 || /\d{3}-?\d{3,4}-?\d{4}/.test(nick)) {
-        showLoginMsg('err', '닉네임에는 이메일·전화번호 같은 개인정보를 넣지 말아 주세요.');
-        return;
-      }
-    }
-    clearLoginMsg();
-    setLoginBusy(true);
-    var p = up
-      ? sb.auth.signUp({ email: email, password: pw, options: { data: { nickname: nick }, emailRedirectTo: window.location.origin + window.location.pathname } })
-      : sb.auth.signInWithPassword({ email: email, password: pw });
-    p.then(function (res) {
-      setLoginBusy(false);
-      if (res && res.error) { showLoginMsg('err', mapAuthError(res.error)); return; }
-      var session = res && res.data && res.data.session;
-      if (session) {
-        applySession(session);
-        var fn = pendingGate;
-        pendingGate = null;
-        updateAuthUI();
-        updateDrawerAuthHint();
-        closeLoginModal(true);
-        $('lmPw').value = '';
-        toast((up ? '가입 완료! ' : '') + auth.nick + '님, 로그인됐어요');
-        if (sheetOpen && sheetTab === 'history') renderHistory();
-        if (fn) setTimeout(fn, 30);
-      } else if (up) {
-        $('lmPw').value = '';
-        showLoginMsg('ok', '가입 확인 메일을 ' + email + '로 보냈어요. 지금 보낸 메일의 인증 링크를 누르시면 이 화면으로 돌아와 ‘인증 완료’ 안내가 떠요! 사람이 몰리면 인증 메일이 몇 분 늦을 수 있어요. 1분 넘게 안 보이면 스팸함도 확인해 주세요.');
-      } else {
-        showLoginMsg('err', '로그인에 실패했어요. 다시 시도해 주세요.');
-      }
-    }).catch(function (err) {
-      setLoginBusy(false);
-      showLoginMsg('err', mapAuthError(err));
-    });
+    } catch (e) {}
   }
-  function doLogout() {
-    if (!sb) return;
-    var done = function () {
-      applySession(null);
-      updateAuthUI();
-      updateDrawerAuthHint();
-      if (sheetOpen && sheetTab === 'history') renderHistory();
-      toast('로그아웃했어요');
+  function flyToRegion(code) {
+    var r = REGION_BY_CODE[code];
+    if (!r || !map) return;
+    focusCode = code;
+    closeTransient('search');
+    if ($('searchInput')) { $('searchInput').value = r.label; updateSearchClear(); }
+    try { fitRegion(r); } catch (e) {}
+    scheduleViewport(140);
+    toast(r.label + ' · ' + fmtN(r.total) + '곳');
+  }
+  function flyToKorea() {
+    focusCode = null;
+    try {
+      map.setLevel(KOREA_LEVEL);
+      map.setCenter(new kakao.maps.LatLng(KOREA_CENTER.lat, KOREA_CENTER.lon));
+    } catch (e) {}
+    scheduleViewport(260);
+  }
+  function renderRegionChips() {
+    var wrap = $('regionChips');
+    clearNode(wrap);
+    var picks = ['eco', '11590', '30200', '41110', '52130', '30170'];
+    var seen = {};
+    var add = function (r) {
+      if (!r || seen[r.code]) return; seen[r.code] = true;
+      var b = ce('button', 'rchip' + (r.legacy ? ' eco' : ''));
+      b.type = 'button';
+      b.appendChild(ce('span', '', r.legacy ? '에코시티 시범' : r.label));
+      b.appendChild(ce('small', '', fmtCompact(r.total) + '곳'));
+      b.addEventListener('click', function () { flyToRegion(r.code); });
+      wrap.appendChild(b);
     };
-    sb.auth.signOut().then(done).catch(done);
+    add(searchEntries.filter(function (x) { return x.code === 'eco'; })[0] ? REGION_BY_CODE['eco'] : null);
+    picks.forEach(function (c) { add(REGION_BY_CODE[c]); });
+    var allBtn = ce('button', 'rchip');
+    allBtn.type = 'button'; allBtn.appendChild(ce('span', '', '대한민국 전체'));
+    allBtn.addEventListener('click', flyToKorea);
+    wrap.insertBefore(allBtn, wrap.firstChild);
   }
 
-  /* ── 하단 시트 탭(신호 정보 / 보정 기록) ── */
-  function setSheetTab(tab) {
-    sheetTab = (tab === 'history') ? 'history' : 'info';
-    var hist = sheetTab === 'history';
-    $('tabInfo').classList.toggle('on', !hist);
-    $('tabHistory').classList.toggle('on', hist);
-    $('tabInfo').setAttribute('aria-selected', hist ? 'false' : 'true');
-    $('tabHistory').setAttribute('aria-selected', hist ? 'true' : 'false');
-    $('paneInfo').hidden = hist;
-    $('paneHistory').hidden = !hist;
-    $('sheetBody').scrollTop = 0;
-    if (hist) {
-      if (selectedId && editsError[selectedId] && !editsLoading[selectedId]) {
-        delete editsCache[selectedId];
-        editsError[selectedId] = false;
-      }
-      prefetchHistory(selectedId);
-      renderHistory();
-    }
-  }
-
-  /* ─────────── 토스트 ─────────── */
-  var toastTimer = 0;
-  function toast(msg) {
-    var el = $('toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2600);
-  }
-
-  /* ─────────── 오류 · 로딩 ─────────── */
-  function showError(msg) {
-    var b = $('boot'); if (b) b.hidden = true;
-    $('mapErrorMsg').textContent = msg;
-    $('mapError').hidden = false;
-  }
-  function hideBoot() { var b = $('boot'); if (b) b.hidden = true; }
-
-  /* ─────────── 지도 회전 (커스텀 회전 스테이지) ─────────── */
-  function normDeg(d) {
-    d = ((d + 180) % 360 + 360) % 360 - 180;
-    return d === -180 ? 180 : d;
-  }
+  /* ─────────── 지도 초기화 · 회전 ─────────── */
+  function normDeg(d) { d = ((d + 180) % 360 + 360) % 360 - 180; return d === -180 ? 180 : d; }
   function isRotated() { return Math.abs(rotDeg) > 0.05; }
   function updateStageSize() {
     if (!stageEl) return;
     var w = window.innerWidth || document.documentElement.clientWidth || 390;
     var h = window.innerHeight || document.documentElement.clientHeight || 844;
-    // 회전해도 모서리에 빈 공간이 생기지 않도록 뷰포트 대각선(hypot)보다 크게
-    var size = Math.ceil(Math.sqrt(w * w + h * h)) + 12;
-    stageEl.style.setProperty('--stage-size', size + 'px');
+    stageEl.style.setProperty('--stage-size', (Math.ceil(Math.sqrt(w * w + h * h)) + 12) + 'px');
   }
   function syncMapDraggable(force) {
     if (!map || !mapReady) return;
     var want = !isRotated();
     if (!force && rotDraggable === want) return;
     rotDraggable = want;
-    try { map.setDraggable(want); } catch (e) {}
+    try { if (map.setDraggable) map.setDraggable(want); } catch (e) {}
   }
   function applyRot(deg) {
     rotDeg = normDeg(deg);
@@ -1839,16 +963,11 @@
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
       var lbl = on ? ('나침반 · 지도 ' + Math.round(rotDeg) + '° 회전됨 · 탭하면 정북 복귀') : '나침반 · 정북 방향 · 탭하면 정북 복귀';
-      if (btn.getAttribute('aria-label') !== lbl) {
-        btn.setAttribute('aria-label', lbl);
-        btn.title = on ? '탭하면 정북(0°)으로 복귀' : '나침반 (두 손가락 비틀기 · Shift+드래그로 회전)';
-      }
+      if (btn.getAttribute('aria-label') !== lbl) btn.setAttribute('aria-label', lbl);
     }
     syncMapDraggable();
   }
-  function stopRotAnim() {
-    if (rotAnimId) { try { cancelAnimationFrame(rotAnimId); } catch (e) {} rotAnimId = 0; }
-  }
+  function stopRotAnim() { if (rotAnimId) { try { cancelAnimationFrame(rotAnimId); } catch (e) {} rotAnimId = 0; } }
   function animateRot(target, ms) {
     stopRotAnim();
     var from = rotDeg, delta = normDeg(target - from);
@@ -1866,12 +985,10 @@
     }
     rotAnimId = requestAnimationFrame(step);
   }
-  // 화면(px) 이동량을 현재 회전각만큼 역회전한 지도 로컬 벡터로 바꿔 중심을 옮긴다 → 손가락 방향 그대로 팬
   function panScreen(dx, dy) {
     if (!map || !mapReady) return;
     var th = rotDeg * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
-    var lx = dx * cos + dy * sin;
-    var ly = -dx * sin + dy * cos;
+    var lx = dx * cos + dy * sin, ly = -dx * sin + dy * cos;
     try {
       var proj = map.getProjection();
       var p = proj.containerPointFromCoords(map.getCenter());
@@ -1921,8 +1038,7 @@
       twistState = { a: touchAngle(a, b), mx: (a.clientX + b.clientX) / 2, my: (a.clientY + b.clientY) / 2 };
     } else if (n === 1) {
       twistState = null;
-      if (isRotated()) touchPan = { lastX: e.touches[0].clientX, lastY: e.touches[0].clientY, sx: e.touches[0].clientX, sy: e.touches[0].clientY, moved: true };
-      else touchPan = null;
+      touchPan = isRotated() ? { lastX: e.touches[0].clientX, lastY: e.touches[0].clientY, sx: e.touches[0].clientX, sy: e.touches[0].clientY, moved: true } : null;
     } else {
       twistState = null;
       if (touchPan && touchPan.moved) lastDragEndAt = Date.now();
@@ -1933,7 +1049,7 @@
     if (e.pointerType === 'touch' || !mapReady || e.button !== 0) return;
     if (!viewEl || !viewEl.contains(e.target)) return;
     if (e.shiftKey) {
-      mouseDrag = { mode: 'rot', px: e.clientX, py: e.clientY, last: null, moved: false };
+      mouseDrag = { mode: 'rot', px: e.clientX, py: e.clientY, lx: e.clientX, ly: e.clientY, last: null, moved: false };
     } else if (isRotated()) {
       mouseDrag = { mode: 'pan', sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false };
     }
@@ -1945,14 +1061,15 @@
       if (!mouseDrag.moved) {
         if (Math.hypot(dx, dy) < 10) return;
         mouseDrag.moved = true;
-        mouseDrag.last = Math.atan2(dy, dx) * 180 / Math.PI;
+        mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
         document.body.classList.add('rot-dragging');
         e.preventDefault();
         return;
       }
-      var ang = Math.atan2(dy, dx) * 180 / Math.PI;
-      var da = normDeg(ang - mouseDrag.last);
-      mouseDrag.last = ang;
+      // 직선으로 끌어도 자연스럽게 돌도록 수평 이동량 기반으로 회전 (0.5° / px)
+      var mdx = e.clientX - mouseDrag.lx, mdy = e.clientY - mouseDrag.ly;
+      mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
+      var da = mdx * 0.5 + mdy * 0.12;
       stopRotAnim();
       applyRot(rotDeg + da);
       e.preventDefault();
@@ -1969,7 +1086,7 @@
   }
   function onPtrUp(e) {
     if (!mouseDrag || e.pointerType === 'touch') return;
-    if (mouseDrag.moved) lastDragEndAt = Date.now();
+    if (mouseDrag.moved) { lastDragEndAt = Date.now(); scheduleViewport(180); }
     mouseDrag = null;
     document.body.classList.remove('rot-dragging');
   }
@@ -1985,7 +1102,6 @@
     window.addEventListener('pointerup', onPtrUp);
     window.addEventListener('pointercancel', onPtrUp);
   }
-  // 카카오맵 스케일·로고 컨트롤을 회전 레이어 밖(#mapChrome)으로 옮겨 뷰포트 왼쪽 아래에 고정
   function pinMapChrome() {
     var chrome = $('mapChrome'), mapNode = $('map');
     if (!chrome || !mapNode || chrome.firstChild) return;
@@ -1996,299 +1112,1634 @@
     }
     if (!kid) return;
     chrome.appendChild(kid);
-    kid.style.position = 'relative';
-    kid.style.left = 'auto';
-    kid.style.bottom = 'auto';
-    kid.style.margin = '0';
+    kid.style.position = 'relative'; kid.style.left = 'auto'; kid.style.bottom = 'auto'; kid.style.margin = '0';
   }
 
-  /* ─────────── 지도 초기화 ─────────── */
+  var sdkTimeout = 0;
   function initMap() {
     if (!(window.kakao && kakao.maps && typeof kakao.maps.load === 'function')) {
-      showError('카카오맵 SDK를 불러오지 못했어요. 네트워크 연결을 확인한 뒤 새로고침해 주세요.');
+      showAppError('지도를 불러오지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.');
       return;
     }
+    sdkTimeout = setTimeout(function () {
+      if (!mapReady) showAppError('지도를 불러오는 데 시간이 오래 걸리고 있어요. 네트워크를 확인한 뒤 다시 시도해 주세요.');
+    }, 9000);
     kakao.maps.load(function () {
       try {
         if (!kakao.maps.Map) throw new Error('Map unavailable');
         stageEl = $('mapStage');
         updateStageSize();
         map = new kakao.maps.Map($('map'), {
-          center: new kakao.maps.LatLng(CENTER.lat, CENTER.lon),
-          level: INIT_LEVEL,
+          center: new kakao.maps.LatLng(KOREA_CENTER.lat, KOREA_CENTER.lon),
+          level: KOREA_LEVEL,
           mapTypeId: kakao.maps.MapTypeId.ROADMAP,
-          draggable: true,
-          scrollwheel: true,
-          zoomControl: false,
-          mapTypeControl: false,
-          scaleControl: false,
-          logoControl: true
+          draggable: true, scrollwheel: true,
+          zoomControl: false, mapTypeControl: false, scaleControl: false, logoControl: true
         });
         clusterer = new kakao.maps.MarkerClusterer({
-          map: map,
-          markers: [],
-          gridSize: 56,
-          averageCenter: true,
-          minLevel: 4,
-          disableClickZoom: false,
-          calculator: [8, 20, 50],
-          styles: CLUSTER_STYLES
+          map: map, markers: [], gridSize: 56, averageCenter: true, minLevel: 4,
+          disableClickZoom: false, calculator: [8, 20, 50], styles: CLUSTER_STYLES
         });
+        kakao.maps.event.addListener(map, 'idle', function () { scheduleViewport(90); });
+        kakao.maps.event.addListener(map, 'dragstart', function () { focusCode = null; });
         kakao.maps.event.addListener(map, 'click', function () {
           if (Date.now() - lastMarkerClickAt < 350) return;
           if (Date.now() - lastDragEndAt < 300) return;
           if (sheetOpen) closeSheet();
+          else if (selectedId) clearSelection();
         });
         mapReady = true;
+        clearTimeout(sdkTimeout);
         hideBoot();
-        $('mapError').hidden = true;
+        $('appError').hidden = true;
         pinMapChrome();
         applyRot(0);
         syncMapDraggable(true);
-        applyFilters();
+        updateTopVar();
+        scheduleViewport(60);
         startTick();
       } catch (e) {
-        showError('지도를 초기화하지 못했어요. 새로고침한 뒤 다시 시도해 주세요.');
+        showAppError('지도를 초기화하지 못했어요. 새로고침한 뒤 다시 시도해 주세요.');
       }
     });
   }
 
-  /* ─────────── UI 바인딩 ─────────── */
+  /* ─────────── 시트 · 탭 ─────────── */
+  var sheetEl, regionBar;
+  function isSheetPeekPx() { return Math.max(320, Math.min(Math.round(window.innerHeight * 0.48), 470)); }
+  function isSheetFullPx() { return Math.round(window.innerHeight * 0.86); }
+  function applySheetSnap(snap) {
+    sheetSnap = snap;
+    var h = snap === 'full' ? isSheetFullPx() : isSheetPeekPx();
+    sheetEl.style.setProperty('--sheet-h', h + 'px');
+    document.documentElement.style.setProperty('--sheet-h', h + 'px');
+    document.body.classList.toggle('sheet-full', sheetOpen && snap === 'full');
+  }
+  function openSheet() {
+    if (!sheetEl) return;
+    sheetOpen = true;
+    applySheetSnap('peek');
+    sheetEl.classList.add('open');
+    sheetEl.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('sheet-open');
+    closeTransient('sheet');
+  }
+  function closeSheet() {
+    if (!sheetEl) return;
+    sheetOpen = false; selectedId = null;
+    sheetEl.classList.remove('open');
+    sheetEl.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('sheet-open');
+    document.body.classList.remove('sheet-full');
+    updateMarkerStates(true);
+    updateAssistCtx();
+  }
+  function hideSheetKeepSelection() {
+    if (!sheetEl || !sheetOpen) return;
+    sheetOpen = false;
+    sheetEl.classList.remove('open');
+    sheetEl.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('sheet-open');
+    document.body.classList.remove('sheet-full');
+  }
+  function clearSelection() {
+    if (!selectedId) return;
+    var old = selectedId;
+    selectedId = null;
+    refreshMarkerVisual(old);
+    updateMarkerStates(true);
+    updateAssistCtx();
+  }
+  function setTab(tab) {
+    sheetTab = tab;
+    ['info', 'measure', 'comments'].forEach(function (t) {
+      var b = $('tab' + t.charAt(0).toUpperCase() + t.slice(1));
+      var p = $('pane' + t.charAt(0).toUpperCase() + t.slice(1));
+      if (b) { b.classList.toggle('on', t === tab); b.setAttribute('aria-selected', t === tab ? 'true' : 'false'); }
+      if (p) p.hidden = t !== tab;
+    });
+    // 측정 마법사는 단계·시계·큰 버튼이 한눈에 들어오도록 시트를 자동 확장
+    if (sheetOpen && tab === 'measure') applySheetSnap('full');
+    if (tab === 'measure') { resetWizard(true); renderMeasureTab(); }
+    if (tab === 'comments') renderComments();
+    if (tab === 'info') updateSheetLive(Date.now());
+    $('sheetBody').scrollTop = 0;
+  }
+  function setSheetSnap(s) { applySheetSnap(s); }
+  function initSheetDrag() {
+    var grip = $('sheetGrip');
+    if (!grip) return;
+    grip.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      sheetDrag = { id: e.pointerId, sy: e.clientY, h: sheetEl.getBoundingClientRect().height, moved: false };
+      try { grip.setPointerCapture(e.pointerId); } catch (err) {}
+      document.body.classList.add('sheet-dragging');
+    });
+    grip.addEventListener('pointermove', function (e) {
+      if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+      var dy = e.clientY - sheetDrag.sy;
+      if (!sheetDrag.moved && Math.abs(dy) < 6) return;
+      sheetDrag.moved = true;
+      var nh = clampNum(sheetDrag.h - dy, 240, isSheetFullPx() + 40);
+      sheetEl.style.setProperty('--sheet-h', nh + 'px');
+    });
+    function end(e) {
+      if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+      document.body.classList.remove('sheet-dragging');
+      if (sheetDrag.moved) {
+        var cur = sheetEl.getBoundingClientRect().height;
+        var mid = (isSheetPeekPx() + isSheetFullPx()) / 2;
+        applySheetSnap(cur > mid ? 'full' : 'peek');
+        lastDragEndAt = Date.now();
+      } else {
+        applySheetSnap(sheetSnap === 'peek' ? 'full' : 'peek');
+      }
+      sheetDrag = null;
+    }
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', end);
+  }
+
+  function selectItem(id, opts) {
+    var it = itemById[id];
+    if (!it) return false;
+    opts = opts || {};
+    if (selectedId && selectedId !== id) refreshMarkerVisual(selectedId);
+    selectedId = id;
+    wzTab = 'tap';
+    resetWizard(false);
+    renderSheetStatic(it);
+    setTab('info');
+    openSheet();
+    updateMarkerStates(true);
+    updateSheetLive(Date.now());
+    updateAssistCtx();
+    if (opts.pan !== false) panToItem(it);
+    return true;
+  }
+  function panToItem(it) {
+    if (!map || !mapReady) return;
+    try {
+      var b = currentBounds();
+      var span = b ? (b.latMax - b.latMin) : 0.02;
+      map.panTo(new kakao.maps.LatLng(it.lat - span * 0.16, it.lon));
+      scheduleViewport(160);
+    } catch (e) {}
+  }
+  function kindLabelOf(it) {
+    if (it.locked) return '실시간 연동 신호';
+    if (it.type === 'cw') {
+      if (it.osm) return 'OSM 신설 보완 · 횡단보도';
+      return it.layer === 'ped' ? '보행신호 횡단보도' : '무신호 횡단보도';
+    }
+    if (it.osm) return 'OSM 신설 보완 · 신호등';
+    return '신호등 지점';
+  }
+  function regionLabelOf(it) {
+    var r = REGION_BY_CODE[it.region];
+    return r ? r.label.replace(' (실시간 데모)', '') : '';
+  }
+  function renderSheetStatic(it) {
+    setText($('shKind'), kindLabelOf(it));
+    setText($('shTitle'), it.title || '횡단보도');
+    var jibunTxt = (it.jibun || '') + (regionLabelOf(it) ? (it.jibun ? ' · ' : '') + regionLabelOf(it) : '');
+    setText($('shJibun'), jibunTxt);
+    setText($('shDist'), '');
+    updateFavButton(it);
+    renderOfficial(it);
+    renderLockNote(it);
+    updateSourceLine(it);
+    // 측정 탭 잠금/안내
+    var isLocked = !!it.locked;
+    $('wzLock').hidden = !isLocked;
+    $('wizardPane').hidden = isLocked;
+    if (isLocked) {
+      clearNode($('wzLock'));
+      var b = ce('b', '', '실시간 연동 신호 · 수정 잠금');
+      $('wzLock').appendChild(b);
+      $('wzLock').appendChild(document.createTextNode('공식 실시간 API(' + (it.lockSource || '행안부 15157604') + ')와 연동된 신호라 로그인해도 시간을 맞출 수 없어요. 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 배지가 「실시간 연동」에서 「연동 지연」으로 바뀝니다.'));
+    }
+    // 탭 가능 여부 (무신호 횡단은 보정 대상 아님)
+    var tabM = $('tabMeasure');
+    tabM.disabled = !it.timer && !isLocked;
+    tabM.setAttribute('aria-disabled', tabM.disabled ? 'true' : 'false');
+    updateCommentCount(it);
+    if (tabM.disabled && sheetTab === 'measure') setTab('info');
+  }
+  function renderLockNote(it) {
+    var n = $('shLockNote');
+    if (!it.locked) { n.hidden = true; return; }
+    n.hidden = false;
+    clearNode(n);
+    n.appendChild(ce('b', '', '🔒 실시간 API 연동 신호 — 로그인해도 수정 불가'));
+    n.appendChild(document.createTextNode('출처: ' + (it.lockSource || '공식 실시간 API') + '. 값은 API가 자동으로 갱신하며, 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 없으면 「연동 지연」 상태로 표시돼요.'));
+  }
+  function updateSourceLine(it) {
+    var st = itemState(it);
+    var r = REGION_BY_CODE[it.region];
+    var src = st === 'live' ? '실시간 API 값(자동 갱신)' : st === 'stale' ? '실시간 API 응답 지연(마지막 수신 값)' : '공공데이터 기준';
+    var line = '현재 값 출처: ' + stateLabel(st) + (st === 'live' || st === 'stale' ? '' : ' · ' + src);
+    if (r && r.baseDate && !it.locked) line += ' · 기준일 ' + r.baseDate;
+    setText($('shSourceLine'), line);
+  }
+  function updateFavButton(it) {
+    var b = $('shFav');
+    if (!b) return;
+    var on = !!favs[it.id];
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-label', on ? '즐겨찾기 해제' : '즐겨찾기 추가');
+  }
+  function offCell(k, v, wide) {
+    var c = ce('div', 'off-cell' + (wide ? ' wide' : ''));
+    c.appendChild(ce('div', 'k', k));
+    c.appendChild(ce('div', 'v', v));
+    return c;
+  }
+  function yn(flag, bit) { return (flag & bit) ? '있음' : '없음'; }
+  function renderOfficial(it) {
+    var box = $('shOfficial');
+    clearNode(box);
+    var head = ce('div', 'off-title');
+    head.appendChild(ce('b', '', it.locked ? '실시간 API 정보' : '공공데이터 상세'));
+    var r = REGION_BY_CODE[it.region];
+    head.appendChild(ce('span', '', (r ? r.label.replace(' (실시간 데모)', '') : '') + (it.baseDate ? ' · ' + it.baseDate : '')));
+    box.appendChild(head);
+    var grid = ce('div', 'off-grid');
+    if (it.locked) {
+      grid.appendChild(offCell('연동 출처', it.lockSource || '공식 실시간 API', true));
+      grid.appendChild(offCell('위치', regionLabelOf(it), true));
+      grid.appendChild(offCell('수정 권한', '없음 · 잠금(읽기 전용)'));
+      grid.appendChild(offCell('상태 규칙', Math.round(LOCK_STALE_MS / 1000) + '초 초과 시 연동 지연'));
+    } else if (it.type === 'cw') {
+      grid.appendChild(offCell('위치', it.jibun || it.title || '-', true));
+      grid.appendChild(offCell('관리기관', REGION_BY_CODE[it.region] ? (REGION_BY_CODE[it.region].sido + ' ' + REGION_BY_CODE[it.region].sigungu) : '-'));
+      grid.appendChild(offCell('보행신호등', yn(it.flags, 1)));
+      grid.appendChild(offCell('횡단보도 폭', it.width ? it.width + 'm' : '-'));
+      grid.appendChild(offCell('연장', it.length ? it.length + 'm' : '-'));
+      grid.appendChild(offCell('차로수', it.lanes ? it.lanes + '차로' : '-'));
+      grid.appendChild(offCell('음향·작동', yn(it.flags, 2) + ' / ' + yn(it.flags, 4)));
+      grid.appendChild(offCell('점자블록', yn(it.flags, 32)));
+      grid.appendChild(offCell('고원식', yn(it.flags, 64)));
+      grid.appendChild(offCell('보도턱낮춤', yn(it.flags, 16)));
+      grid.appendChild(offCell('자전거겸용', yn(it.flags, 128)));
+      if (it.offGreen || it.offRed) grid.appendChild(offCell('공식 신호시간(참고)', '초록 ' + (it.offGreen || '-') + ' · 빨강 ' + (it.offRed || '-'), true));
+    } else {
+      grid.appendChild(offCell('위치', it.jibun || it.title || '-', true));
+      grid.appendChild(offCell('신호등 수', '차량 ' + (it.veh || 0) + ' · 보행 ' + (it.ped || 0)));
+      grid.appendChild(offCell('잔여시간표시기', yn(it.flags, 8)));
+      grid.appendChild(offCell('음향신호기', yn(it.flags, 2)));
+      grid.appendChild(offCell('보행자 작동', yn(it.flags, 4)));
+      grid.appendChild(offCell('야간 점멸', yn(it.flags, 16)));
+      if (it.time) grid.appendChild(offCell('공식 신호시간(참고)', it.time, true));
+    }
+    box.appendChild(grid);
+  }
+  function setBadge(el, cls, label) {
+    if (!el) return;
+    el.className = 'meas-badge ' + cls;
+    clearNode(el);
+    var ico = ce('span', 'mb-ico');
+    ico.style.display = 'inline-flex';
+    ico.innerHTML = cls === 'live'
+      ? '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
+      : cls === 'stale'
+        ? '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v8"/><circle cx="12" cy="18" r="1.2" fill="currentColor" stroke="none"/></svg>'
+        : cls === 'measured'
+          ? '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5"/></svg>'
+          : '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.6v5.2"/><circle cx="12" cy="16.2" r="1" fill="currentColor" stroke="none"/></svg>';
+    el.appendChild(ico);
+    el.appendChild(ce('span', '', label));
+  }
+  function boardStage(it, st, now) {
+    if (it.locked) return { stage: 'live', phase: st.phase, count: String(Math.ceil(st.remainMs / 1000)), next: st.phase === 'green' ? '빨강까지 ' + fmtDur(st.toRedMs) : '다음 초록까지 ' + fmtDur(st.toGreenMs), sub: '초록 ' + it.lockGreen + '초 · 점멸 ' + it.lockWarn + '초 · 빨강 ' + it.lockRed + '초', soon: st.phase === 'green' && st.stage === 'blink' };
+    if (!it.timer) return { stage: 'none', phase: 'none', count: '—', next: '보행신호 없음', sub: '공공데이터 기준 · 타이머 대상 아님', soon: false };
+    var stage = st.stage;
+    var count = String(Math.ceil(st.remainMs / 1000));
+    var next, sub;
+    if (stage === 'red') { next = '다음 초록까지 ' + fmtDur(st.toGreenMs); sub = '점멸까지 ' + fmtDur(st.toBlinkMs) + ' · 초록 ' + it.cfg.green + '초'; }
+    else if (stage === 'blink') { next = '빨강까지 ' + fmtDur(st.toRedMs); sub = '점멸 중 · 빨강 ' + it.cfg.red + '초'; }
+    else { next = '빨강까지 ' + fmtDur(st.toRedMs); sub = '초록 ' + it.cfg.green + '초'; }
+    return { stage: stage, phase: st.phase, count: count, next: next, sub: sub, soon: stage === 'green' && st.toRedMs <= 5000 };
+  }
+  function updateSheetLive(now) {
+    if (!selectedId) return;
+    var it = itemById[selectedId];
+    if (!it) return;
+    var cfg = getCfg(it);
+    var st = stateAt(cfg, now);
+    var b = boardStage(it, st, now);
+    var board = $('board');
+    board.dataset.stage = b.stage;
+    board.dataset.phase = b.phase;
+    board.classList.toggle('stale', it.locked && itemState(it) === 'stale');
+    setText($('shStage'), it.locked ? (itemState(it) === 'stale' ? '연동 지연 · 마지막 값' : (st.phase === 'green' ? '실시간 · 지금 초록' : '실시간 · 지금 빨강')) : (it.timer ? (b.stage === 'green' ? '지금 초록' : b.stage === 'blink' ? '지금 점멸' : '지금 빨강') : '보행신호 없음'));
+    setText($('shCount'), b.count);
+    setText($('shNext'), b.next);
+    setText($('shSub'), b.sub);
+    $('soonBadge').hidden = !b.soon;
+
+    var badgeCls, badgeLabel, meta;
+    if (it.locked) {
+      if (itemState(it) === 'stale') {
+        badgeCls = 'stale'; badgeLabel = '연동 지연';
+        meta = '마지막 수신 ' + fmtWhen(it.apiLastAt) + ' · 응답 지연 중(마지막 값 표시) · 수정 불가';
+      } else {
+        badgeCls = 'live'; badgeLabel = '실시간 연동';
+        meta = '마지막 수신 방금 전 · 로그인해도 수정 불가';
+      }
+    } else if (cfg.anchored) {
+      badgeCls = 'measured'; badgeLabel = '주민 실측';
+      meta = (cfg.editorNick ? cfg.editorNick + '님 · ' : '') + confidenceText(cfg) +
+        (cfg.syncCount > 1 ? ' · ' + cfg.syncCount + '명 확인' : '') +
+        (cfg.skippedBlink && cfg.fullCycle ? ' · 점멸 건너뜀' : '') +
+        (cfg.updatedAt ? ' · ' + fmtWhen(Date.parse(cfg.updatedAt) || now) : '');
+    } else {
+      badgeCls = 'example'; badgeLabel = '예시값 · 실측 필요';
+      meta = it.timer ? ('예시 주기: 초록 ' + cfg.green + '초 · 점멸 ' + cfg.warnSec + '초 · 빨강 ' + cfg.red + '초') : '공공데이터 기준 · 타이머 대상 아님';
+    }
+    setBadge($('shBadge'), badgeCls, badgeLabel);
+    setText($('shMeta'), meta);
+  }
+
+  /* ─────────── 원탭 풀 사이클 마법사 ─────────── */
+  function resetWizard(keepMsg) {
+    wz = { step: 0, tGreen: 0, tBlink: 0, tRed: 0, skipped: false, done: null, msg: keepMsg ? wz.msg : '', msgKind: keepMsg ? wz.msgKind : '' };
+    if (!keepMsg) { $('wzMsg').hidden = true; }
+  }
+  function renderMeasureTab() {
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it) return;
+    if (it.locked) { $('wzLock').hidden = false; $('wizardPane').hidden = true; return; }
+    $('wzLock').hidden = true; $('wizardPane').hidden = false;
+    setWzTab(wzTab);
+    renderWizard();
+  }
+  function setWzTab(tab) {
+    wzTab = tab;
+    var tap = $('wzTabTap'), num = $('wzTabNum');
+    tap.classList.toggle('on', tab === 'tap'); tap.setAttribute('aria-selected', tab === 'tap' ? 'true' : 'false');
+    num.classList.toggle('on', tab === 'num'); num.setAttribute('aria-selected', tab === 'num' ? 'true' : 'false');
+    $('wzTapPane').hidden = tab !== 'tap';
+    $('wzNumPane').hidden = tab !== 'num';
+    if (tab === 'num') {
+      $('wzNumMsg').hidden = true;
+      var it = selectedId ? itemById[selectedId] : null;
+      if (it) {
+        var c = getCfg(it);
+        if (!$('wzNumRemain').value) $('wzNumRemain').placeholder = String(Math.min(c.green - 1, 18));
+        if (!$('wzNumGreen').value) $('wzNumGreen').placeholder = String(c.green);
+        if (!$('wzNumRed').value) $('wzNumRed').placeholder = String(c.red);
+      }
+    } else renderWizard();
+  }
+  function renderWizard() {
+    var now = performance.now();
+    var labels = ['초록 켜졌어요', '깜빡여요', '빨강 켜졌어요', '다시 초록!'];
+    var cls = ['', 'step1', 'step2', 'step3'];
+    var main = $('wzMain');
+    var hint = $('wzHint');
+    var steps = $('wzSteps').children;
+    for (var i = 0; i < 4; i++) {
+      var li = steps[i];
+      li.className = '';
+      var val = li.querySelector('span');
+      val.textContent = '';
+      if (wz.step > i || (wz.step === 4 && i < 4)) {
+        li.classList.add('done');
+        if (i === 0) val.textContent = wz.tBlink ? '+' + ((wz.tBlink - wz.tGreen) / 1000).toFixed(1) + '초' : (wz.tRed ? '+' + ((wz.tRed - wz.tGreen) / 1000).toFixed(1) + '초' : '');
+        if (i === 1) val.textContent = wz.skipped ? '건너뜀' : (wz.tRed ? '+' + ((wz.tRed - wz.tBlink) / 1000).toFixed(1) + '초' : '');
+        if (i === 2) val.textContent = (wz.done || wz.step === 4) ? '+' + ((wz.done ? wz.done.redMs : 0) / 1000).toFixed(1) + '초' : '';
+        if (i === 3) val.textContent = wz.done ? '주기 ' + (wz.done.totalMs / 1000).toFixed(1) + '초' : '';
+        if (i === 1 && wz.skipped) li.classList.add('skip');
+      } else if (wz.step === i) {
+        li.classList.add('cur');
+      }
+    }
+    if (wz.step === 4 && wz.done) {
+      main.textContent = '저장 완료';
+      main.className = 'wz-main done';
+      main.disabled = true;
+      hint.textContent = '방금 잰 값으로 이 신호를 맞췄어요. 신호가 바뀌는 순간에 다시 재면 더 정확해져요.';
+      $('wzSkip').hidden = true;
+      $('wzReset').hidden = false;
+      var sum = $('wzSummary');
+      sum.hidden = false; clearNode(sum);
+      [['초록', wz.done.green + '초'], ['점멸', wz.done.warn + '초' + (wz.skipped ? '(추정)' : '')], ['빨강', wz.done.red + '초'], ['총 주기', wz.done.total + '초'], ['정확도', '풀 사이클']].forEach(function (p) {
+        var d = ce('div', 'wz-sum-item');
+        d.appendChild(ce('small', '', p[0]));
+        d.appendChild(ce('b', '', p[1]));
+        sum.appendChild(d);
+      });
+      return;
+    }
+    $('wzReset').hidden = wz.step === 0;
+    $('wzSummary').hidden = true;
+    main.disabled = false;
+    main.textContent = labels[wz.step];
+    main.className = 'wz-main ' + cls[wz.step];
+    $('wzSkip').hidden = wz.step !== 1;
+    if (wz.step === 0) hint.textContent = '초록불이 켜지는 순간에 눌러 주세요. 0.1초 단위로 자동 계산돼요.';
+    else if (wz.step === 1) hint.textContent = '초록이 깜빡이기 시작하면 「깜빡여요」를 누르세요. 깜빡임이 없으면 건너뛰어도 돼요.';
+    else if (wz.step === 2) hint.textContent = '빨간불이 켜지는 순간에 「빨강 켜졌어요」를 누르세요.';
+    else if (wz.step === 3) hint.textContent = '다시 초록불이 켜지면 「다시 초록!」을 누르세요. 총 주기가 계산되고 저장돼요.';
+    var msg = $('wzMsg');
+    if (wz.msg) { msg.hidden = false; msg.className = 'wz-msg ' + (wz.msgKind === 'err' ? 'err' : 'ok'); msg.textContent = wz.msg; }
+    else msg.hidden = true;
+    updateWizardClock(now);
+  }
+  function updateWizardClock(now) {
+    if (sheetTab !== 'measure' || wzTab !== 'tap') return;
+    var el = $('wzClock');
+    if (!el) return;
+    var base = wz.step >= 1 ? wz.tGreen : 0;
+    var t = wz.step >= 1 ? (now - base) / 1000 : 0;
+    if (wz.step === 4) t = wz.done ? wz.done.totalMs / 1000 : t;
+    el.textContent = t.toFixed(1);
+  }
+  function wzMsgSet(kind, msg) { wz.msg = msg; wz.msgKind = kind; var el = $('wzMsg'); el.hidden = !msg; if (msg) { el.className = 'wz-msg ' + (kind === 'err' ? 'err' : 'ok'); el.textContent = msg; } }
+  function wzTap() {
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it || it.locked || !it.timer) return;
+    var now = performance.now();
+    if (wz.step === 0) {
+      wz = { step: 1, tGreen: now, tBlink: 0, tRed: 0, skipped: false, done: null, msg: '', msgKind: '' };
+    } else if (wz.step === 1) {
+      wz.tBlink = now; wz.step = 2;
+    } else if (wz.step === 2) {
+      wz.tRed = now; wz.step = 3;
+    } else if (wz.step === 3) {
+      var tNext = now;
+      var greenMs = (wz.tBlink ? wz.tBlink : wz.tRed) - wz.tGreen;
+      var warnMs = wz.tBlink ? (wz.tRed - wz.tBlink) : 0;
+      var redMs = tNext - wz.tRed;
+      var totalMs = tNext - wz.tGreen;
+      var g = Math.round(greenMs / 1000), r = Math.round(redMs / 1000), total = Math.round(totalMs / 1000);
+      var w = wz.tBlink ? Math.round(warnMs / 1000) : blinkSecOf(g);
+      // 상식 범위 검증 (누루 피드백 반영) — 벗어나면 저장 전 경고
+      var problem = '';
+      if (g < LIMITS.green[0] || g > LIMITS.green[1]) problem = '초록 ' + g + '초';
+      else if (r < LIMITS.red[0] || r > LIMITS.red[1]) problem = '빨강 ' + r + '초';
+      else if (total < LIMITS.total[0] || total > LIMITS.total[1]) problem = '총 주기 ' + total + '초';
+      else if (wz.tBlink && (w < 1 || w > LIMITS.warn[1])) problem = '점멸 ' + w + '초';
+      if (problem) {
+        resetWizard(false);
+        wzMsgSet('err', '측정값이 상식 범위를 벗어났어요 (' + problem + '). 신호가 바뀌는 순간에 같은 지점을 눌러 다시 측정해 주세요. (초록 5~180초 · 빨강 5~300초 · 총 주기 20~360초)');
+        renderWizard();
+        return;
+      }
+      var elapsed = performance.now() - wz.tGreen;
+      var anchorMs = Date.now() - elapsed;
+      var prev = getCfg(it);
+      var cfg = clampCfg({
+        green: g, red: r, warnSec: w, anchorMs: anchorMs, anchorPhase: 'green',
+        measured: true, anchored: true, mode: 'full', fullCycle: true, skippedBlink: !wz.tBlink,
+        syncCount: (prev.anchored ? (prev.syncCount || 1) : 0) + 1,
+        editorNick: currentNick(), updatedAt: new Date().toISOString()
+      }, defaultCfgFor(it));
+      persistCfg(it, cfg);
+      wz.done = { green: g, warn: w, red: r, total: total, greenMs: greenMs, redMs: redMs, totalMs: totalMs };
+      wz.step = 4; wz.msg = ''; wz.msgKind = '';
+      onCfgSaved(it, cfg, '원탭 풀 사이클 측정' + (wz.tBlink ? '' : ' (점멸 건너뜀)'));
+    }
+    renderWizard();
+    updateSheetLive(Date.now());
+  }
+  function wzSkip() {
+    if (wz.step !== 1) return;
+    wz.tBlink = 0; wz.skipped = true; wz.step = 2;
+    renderWizard();
+  }
+  function saveNumericInput() {
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it) return;
+    var msg = $('wzNumMsg');
+    function fail(t) { msg.hidden = false; msg.className = 'wz-msg err'; msg.textContent = t; }
+    var remain = parseInt($('wzNumRemain').value, 10);
+    var green = parseInt($('wzNumGreen').value, 10);
+    var red = parseInt($('wzNumRed').value, 10);
+    var warnRaw = $('wzNumWarn').value.trim();
+    var warn = warnRaw === '' ? null : parseInt(warnRaw, 10);
+    if (!isFinite(green) || green < LIMITS.green[0] || green > LIMITS.green[1]) return fail('초록 총 초는 ' + LIMITS.green[0] + '~' + LIMITS.green[1] + '초 사이로 입력해 주세요.');
+    if (!isFinite(red) || red < LIMITS.red[0] || red > LIMITS.red[1]) return fail('빨강 총 초는 ' + LIMITS.red[0] + '~' + LIMITS.red[1] + '초 사이로 입력해 주세요.');
+    if (!isFinite(remain) || remain < 0 || remain >= green) return fail('지금 남은 초는 0 이상, 초록 총 초(' + green + '초)보다 작아야 해요.');
+    if (warn != null && (!isFinite(warn) || warn < 0 || warn > LIMITS.warn[1])) return fail('점멸 초는 0~' + LIMITS.warn[1] + '초 사이로 입력해 주세요.');
+    var w = warn == null ? blinkSecOf(green) : (warn >= green ? Math.max(1, green - 1) : warn);
+    var anchorMs = Date.now() - (green - remain) * 1000;
+    var prev = getCfg(it);
+    var cfg = clampCfg({
+      green: green, red: red, warnSec: w, anchorMs: anchorMs, anchorPhase: 'green',
+      measured: true, anchored: true, mode: 'manual', fullCycle: false, skippedBlink: warn == null,
+      syncCount: (prev.anchored ? (prev.syncCount || 1) : 0) + 1,
+      editorNick: currentNick(), updatedAt: new Date().toISOString()
+    }, defaultCfgFor(it));
+    persistCfg(it, cfg);
+    msg.hidden = false; msg.className = 'wz-msg ok';
+    msg.textContent = '저장했어요 · 주민 실측 (시작점만 맞춤 · 오차 있음) · 초록 ' + green + '초 · 빨강 ' + red + '초';
+    onCfgSaved(it, cfg, '숫자 입력 보정');
+  }
+  function onCfgSaved(it, cfg, note) {
+    refreshMarkerVisual(it.id);
+    updateSheetLive(Date.now());
+    updateSourceLine(it);
+    addActivity((it.title || '신호') + ' · ' + note + ' (초록 ' + cfg.green + '초 · 빨강 ' + cfg.red + '초)');
+    updateAssistCtx();
+    var msg = note === '숫자 입력 보정' ? '저장했어요 · 시작점만 맞춤(오차 있음)' : '풀 사이클 저장 완료 · 초록 ' + cfg.green + '초 · 점멸 ' + cfg.warnSec + '초 · 빨강 ' + cfg.red + '초';
+    toast(msg);
+    cloudSaveSignal(it, cfg, note);
+  }
+  function currentNick() {
+    if (auth.user && auth.nick) return auth.nick;
+    return profile.nick || '';
+  }
+
+  /* ─────────── 댓글 · 자동 모더레이션 ─────────── */
+  var BAD_WORDS = /(시발|씨발|씨팔|ㅅㅂ|ㅆㅂ|병신|ㅂㅅ|개새끼|개새|새끼|미친놈|미친년|좆|존나|조낸|엿먹|꺼져|닥쳐|fuck|shit|bitch|asshole)/i;
+  var PHONE_RE = /(01[016789][\s.\-]?\d{3,4}[\s.\-]?\d{4})|(\b\d{2,3}[\s.\-]\d{3,4}[\s.\-]\d{4}\b)/;
+  var EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+  var LINK_RE = /(https?:\/\/|www\.|bit\.ly|t\.co|tinyurl|goo\.gl|url\.kr|\.(com|net|org|ly|me|io|gg)(\b|\/))/i;
+  var IMPERSON_RE = /(관리자|운영자|운영팀|경찰|공무원|구청장|시장|교통경찰|초록불\s?지도\s?운영)/;
+  var SPAM_RE = /(환전|도박|카지노|토토|먹튀|대출\s?광고|광고\s?문의|텔레그램|카톡\s?주세요|선착순\s?이벤트)/i;
+
+  function moderateText(text, opts) {
+    opts = opts || {};
+    var t = String(text || '').trim();
+    if (t.length < 2) return { ok: false, reason: '내용을 두 글자 이상 적어 주세요.' };
+    if (opts.maxLen && t.length > opts.maxLen) return { ok: false, reason: opts.maxLen + '자 이내로 적어 주세요.' };
+    if (BAD_WORDS.test(t)) return { ok: false, reason: '욕설·비속어는 올릴 수 없어요.' };
+    if (PHONE_RE.test(t.replace(/\s+/g, '')) || PHONE_RE.test(t)) return { ok: false, reason: '전화번호는 개인정보라 올릴 수 없어요.' };
+    if (EMAIL_RE.test(t)) return { ok: false, reason: '이메일 주소는 개인정보라 올릴 수 없어요.' };
+    if (LINK_RE.test(t)) return { ok: false, reason: '외부 링크(http·bit.ly 등)는 올릴 수 없어요.' };
+    if (IMPERSON_RE.test(t)) return { ok: false, reason: '운영자·공공기관 사칭은 올릴 수 없어요.' };
+    if (SPAM_RE.test(t)) return { ok: false, reason: '광고·스팸성 내용은 올릴 수 없어요.' };
+    // AI 2차 필터 연동 훅 (Supabase Edge Function · Cloudflare Worker). 지금은 로컬 통과.
+    try { var second = aiSecondFilter(t); if (second && second.ok === false) return second; } catch (e) {}
+    return { ok: true, reason: '' };
+  }
+  function aiSecondFilter(text) {
+    /* TODO(AI 2차 필터): Edge Function/Worker의 모더레이션 API를 호출해
+       결과가 부적절하면 hidden_pending_review 로 숨김 처리. 현재 로컬 미리보기는 통과. */
+    return { ok: true };
+  }
+  function commentKey(id) { return LS.cmt + id; }
+  function readComments(id) { var a = readJson(commentKey(id), []); return Array.isArray(a) ? a : []; }
+  function updateCommentCount(it) {
+    var c = it ? readComments(it.id).filter(function (x) { return !x.hidden; }).length : 0;
+    setText($('cmtCount'), c ? String(c) : '');
+  }
+  function renderComments() {
+    var it = selectedId ? itemById[selectedId] : null;
+    var list = $('cmtList');
+    clearNode(list);
+    if (!it) return;
+    var arr = readComments(it.id);
+    updateCommentCount(it);
+    if (!arr.length) {
+      list.appendChild(ce('div', 'cmt-empty', '아직 제보가 없어요. 이 교차로의 첫 현장 제보를 남겨 보세요.'));
+      return;
+    }
+    arr.slice().reverse().forEach(function (c) {
+      if (c.hidden) return;
+      var item = ce('div', 'cmt-item');
+      var nick = String(c.nick || '이웃').slice(0, 12);
+      var av = ce('span', 'cmt-av', nick.slice(0, 1));
+      var main = ce('div', 'cmt-main');
+      var top = ce('div', 'cmt-top');
+      top.appendChild(ce('span', 'cmt-nick', nick));
+      top.appendChild(ce('span', 'cmt-when', fmtWhen(c.at || Date.now())));
+      main.appendChild(top);
+      main.appendChild(ce('div', 'cmt-text', String(c.text || '')));
+      var rep = ce('button', 'cmt-rep', c.rep ? '신고됨' : '신고');
+      rep.type = 'button';
+      rep.disabled = !!c.rep;
+      rep.setAttribute('aria-label', '이 제보 신고하기');
+      rep.addEventListener('click', function () {
+        var all = readComments(it.id);
+        var target = all.filter(function (x) { return x.id === c.id; })[0];
+        if (!target || target.rep) return;
+        target.rep = 1;
+        writeJson(commentKey(it.id), all);
+        toast('신고가 접수됐어요. 서로 다른 3명이 신고하면 자동으로 가려져요.');
+        renderComments();
+      });
+      item.appendChild(av); item.appendChild(main); item.appendChild(rep);
+      list.appendChild(item);
+    });
+  }
+  function submitComment(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it) return;
+    var input = $('cmtInput');
+    var text = input.value.trim();
+    var msg = $('cmtMsg');
+    var res = moderateText(text, { maxLen: 80 });
+    if (!res.ok) {
+      msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = res.reason;
+      return;
+    }
+    var arr = readComments(it.id);
+    var now = Date.now();
+    // 15초 도배 방지 (SQL의 15초 제한과 같은 규칙)
+    var last = arr[arr.length - 1];
+    if (last && now - (last.at || 0) < 15000 && last.mine) {
+      msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = '같은 교차로에는 15초에 한 번만 제보할 수 있어요.';
+      return;
+    }
+    arr.push({ id: 'm' + now + Math.floor(Math.random() * 1000), nick: currentNick() || '이웃', text: text, at: now, mine: true, rep: 0 });
+    writeJson(commentKey(it.id), arr);
+    input.value = '';
+    msg.hidden = false; msg.className = 'cmt-msg ok'; msg.textContent = '제보를 남겼어요. (클라이언트 1차 필터 통과 · AI 2차 필터 연동 준비됨)';
+    updateCommentCount(it);
+    renderComments();
+    addActivity((it.title || '교차로') + '에 현장 제보: ' + text.slice(0, 28));
+  }
+
+  /* ─────────── 즐겨찾기 ─────────── */
+  function toggleFav(id) {
+    var it = itemById[id];
+    if (!it) return;
+    if (favs[id]) {
+      delete favs[id];
+      toast('즐겨찾기에서 뺐어요');
+    } else {
+      favs[id] = { id: id, title: it.title || '신호', region: it.region, lat: it.lat, lon: it.lon, type: it.type, addedAt: Date.now() };
+      toast('즐겨찾기에 추가했어요');
+    }
+    saveFavs();
+    updateFavButton(it);
+    refreshMarkerVisual(id);
+    if (favOnly) rebuildActiveMarkers();
+    syncChipUI();
+    if (!$('profileModal').hidden) renderProfile();
+  }
+  function openFavorite(f) {
+    if (!REGION_BY_CODE[f.region]) return;
+    closeTransient('profile');
+    focusCode = f.region;
+    var r = REGION_BY_CODE[f.region];
+    try {
+      map.setLevel(levelForBBox(r));
+      map.setCenter(new kakao.maps.LatLng(r.center[0], r.center[1]));
+    } catch (e) {}
+    scheduleViewport(80);
+    getShard(f.region).then(function () { scheduleViewport(60); }).catch(function () {});
+    var tries = 0;
+    (function waitItem() {
+      if (itemById[f.id]) {
+        selectItem(f.id, { pan: true });
+        return;
+      }
+      if (tries++ < 30) setTimeout(waitItem, 120);
+      else toast('즐겨찾기한 지점을 불러오지 못했어요.');
+    })();
+  }
+
+  /* ─────────── 프로필 모달 ─────────── */
+  function updateAuthUI() {
+    var cloudUser = CFG.ready && auth.user;
+    var showProfile = !!cloudUser || profile.named;
+    $('authBtn').hidden = showProfile;
+    $('profileBtn').hidden = !showProfile;
+    if (showProfile) {
+      var nick = cloudUser ? (auth.nick || '이웃') : (profile.nick || '나');
+      setText($('profileNick'), nick);
+      setText($('profileAvatar'), nick.slice(0, 1));
+    }
+  }
+  function openProfile() {
+    closeTransient('profile');
+    renderProfile();
+    $('profileModal').hidden = false;
+  }
+  function closeProfile() { $('profileModal').hidden = true; }
+  var BADGE_DEFS = [
+    { id: 'first', name: '첫 발자국', desc: '첫 신호를 맞춤', ico: 'M5 12h3l2-5 4 10 2-5h3' },
+    { id: 'eco', name: '에코시티 신호 지킴이', desc: '에코시티 3곳 이상', ico: 'M12 21s6.5-5.3 6.5-10.4A6.5 6.5 0 0 0 5.5 10.6C5.5 15.7 12 21 12 21Z' },
+    { id: 'full', name: '풀 사이클 마스터', desc: '풀 사이클 3회 이상', ico: 'M4.7 15.1a8.3 8.3 0 1 0 1.35-9.2L3.6 9.6M3.6 4.6v5h5' },
+    { id: 'cmt', name: '동네 제보왕', desc: '현장 제보 3개', ico: 'M4.6 5.4h14.8a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H10l-4.4 3.2v-3.2H4.6A1.6 1.6 0 0 1 3 15.2V7a1.6 1.6 0 0 1 1.6-1.6Z' },
+    { id: 'ticket', name: '문의 접수 헬퍼', desc: '오류·수정 문의 1회', ico: 'M4 8.5h16v7H4zM8 8.5V6h8v2.5M9 12h6' },
+    { id: 'today', name: '오늘의 측정러', desc: '오늘 1곳 이상 맞춤', ico: 'M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z' }
+  ];
+  function renderProfile() {
+    var cloudUser = CFG.ready && auth.user;
+    var nick = cloudUser ? (auth.nick || '이웃') : (profile.nick || '나');
+    setText($('pmTitle'), cloudUser ? (nick + '님') : (profile.named ? nick + '님' : '내 프로필'));
+    setText($('pmAvatar'), nick.slice(0, 1));
+    var modeEl = $('pmMode');
+    modeEl.className = 'pm-mode' + (cloudUser ? ' cloud' : '');
+    modeEl.textContent = cloudUser ? 'Supabase 로그인됨 · 이메일 비공개' : '로컬 미리보기(내 폰 저장)';
+    var nickInput = $('pmNick');
+    if (document.activeElement !== nickInput) nickInput.value = profile.nick || '';
+    var st = collectStats();
+    var stats = $('pmStats'); clearNode(stats);
+    [['맞춘 신호', st.measured], ['풀 사이클', st.full], ['즐겨찾기', st.favs], ['제보', st.comments]].forEach(function (p) {
+      var d = ce('div', 'pm-stat');
+      d.appendChild(ce('b', '', String(p[1])));
+      d.appendChild(ce('small', '', p[0]));
+      stats.appendChild(d);
+    });
+    var badgeBox = $('pmBadges'); clearNode(badgeBox);
+    var on = { first: st.measured >= 1, eco: st.eco >= 3, full: st.full >= 3, cmt: st.comments >= 3, ticket: st.tickets >= 1, today: st.measuredToday >= 1 };
+    BADGE_DEFS.forEach(function (b) {
+      var d = ce('div', 'pm-badge' + (on[b.id] ? ' on' : ''));
+      var ico = ce('span', 'b-ico');
+      ico.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + b.ico + '"/></svg>';
+      var txt = ce('span', '');
+      txt.appendChild(ce('b', '', b.name));
+      txt.appendChild(ce('small', '', b.desc));
+      d.appendChild(ico); d.appendChild(txt);
+      badgeBox.appendChild(d);
+    });
+    var favBox = $('pmFavs'); clearNode(favBox);
+    var fkeys = Object.keys(favs);
+    setText($('pmFavN'), fkeys.length ? String(fkeys.length) : '');
+    if (!fkeys.length) favBox.appendChild(ce('div', 'pm-empty', '아직 즐겨찾기가 없어요. 신호 시트의 별을 눌러 저장해 보세요.'));
+    else {
+      fkeys.sort(function (a, b) { return (favs[b].addedAt || 0) - (favs[a].addedAt || 0); }).slice(0, 12).forEach(function (k) {
+        var f = favs[k];
+        var r = REGION_BY_CODE[f.region];
+        var row = ce('button', 'pm-row');
+        row.type = 'button';
+        row.appendChild(ce('b', '', f.title || '신호'));
+        row.appendChild(ce('span', '', (r ? r.label.replace(' (실시간 데모)', '') : '') + ' · ' + fmtWhen(f.addedAt || Date.now())));
+        row.addEventListener('click', function () { openFavorite(f); });
+        favBox.appendChild(row);
+      });
+    }
+    var actBox = $('pmActs'); clearNode(actBox);
+    var acts = readJson(LS.act, []);
+    if (!Array.isArray(acts) || !acts.length) actBox.appendChild(ce('div', 'pm-empty', '아직 기여 기록이 없어요. 신호를 맞추거나 제보를 남기면 여기에 쌓여요.'));
+    else {
+      acts.slice(0, 8).forEach(function (a) {
+        var row = ce('div', 'pm-row');
+        row.appendChild(ce('b', '', String(a.text || '')));
+        row.appendChild(ce('span', '', fmtWhen(a.t || Date.now())));
+        actBox.appendChild(row);
+      });
+    }
+    var lo = $('pmLogout');
+    lo.hidden = !cloudUser;
+  }
+  function saveNickname() {
+    var v = $('pmNick').value.trim().slice(0, 12);
+    if (!v) { toast('닉네임을 입력해 주세요.'); return; }
+    var chk = moderateText(v, { maxLen: 12 });
+    // 닉네임은 '관리자' 같은 단어 차단, 링크/전화/이메일도 차단
+    if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { toast(chk.reason); return; }
+    if (chk && chk.ok === false && /두 글자/.test(chk.reason)) {
+      // 한 글자 닉네임은 허용
+    }
+    if (BAD_WORDS.test(v) || PHONE_RE.test(v) || EMAIL_RE.test(v) || LINK_RE.test(v) || IMPERSON_RE.test(v)) { toast('사용할 수 없는 닉네임이에요.'); return; }
+    profile.nick = v; profile.named = true; saveProfile();
+    $('pmNick').blur();
+    updateAuthUI(); renderProfile(); updateAssistCtx();
+    toast('닉네임을 저장했어요 · 이메일은 비공개예요');
+  }
+
+  /* ─────────── AI 도우미 ─────────── */
+  var assistOpen = false;
+  function assistMsg(role, text, opts) {
+    opts = opts || {};
+    var box = $('assistMsgs');
+    var m = ce('div', 'msg ' + role);
+    m.appendChild(document.createTextNode(text));
+    if (opts.src) m.appendChild(ce('span', 'msg-src', opts.src));
+    if (opts.action) {
+      var btn = ce('button', 'msg-act', opts.action.label);
+      btn.type = 'button';
+      btn.addEventListener('click', opts.action.fn);
+      m.appendChild(btn);
+    }
+    box.appendChild(m);
+    box.scrollTop = box.scrollHeight;
+    return m;
+  }
+  function currentSourceText() {
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it) return '현재 선택한 신호 없음 · 데이터 출처: 공공데이터 표준(예시값)';
+    var st = itemState(it);
+    var lbl = st === 'live' ? '실시간 연동(API)' : st === 'stale' ? '연동 지연(API 마지막 값)' : st === 'measured' ? '주민 실측' : '예시값';
+    return '현재 신호: ' + (it.title || '신호') + ' (' + it.id + ') · 데이터 출처: ' + lbl;
+  }
+  function updateAssistCtx() {
+    var el = $('assistCtx');
+    if (!el) return;
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it) {
+      var r = (focusCode && REGION_BY_CODE[focusCode]) || (viewMode === 'shards' && activeItems[0] ? REGION_BY_CODE[activeItems[0].region] : null);
+      el.hidden = false;
+      el.textContent = r ? ('보고 있는 지역: ' + r.label.replace(' (실시간 데모)', '') + ' · 선택한 신호 없음') : '대한민국 전체 개요 · 선택한 신호 없음';
+      return;
+    }
+    el.hidden = false;
+    var st = itemState(it);
+    el.textContent = '현재 선택: ' + (it.title || '신호') + ' · ' + (st === 'live' ? '실시간 연동' : st === 'stale' ? '연동 지연' : st === 'measured' ? '주민 실측' : '예시값');
+  }
+  function openAssist() {
+    closeTransient('assist');
+    if (sheetOpen) hideSheetKeepSelection();   // 선택한 신호 컨텍스트는 유지한 채 시트만 접는다
+    assistOpen = true;
+    $('assistPanel').hidden = false;
+    $('assistBtn').setAttribute('aria-expanded', 'true');
+    document.body.classList.add('assist-open');
+    updateAssistCtx();
+    if (!$('assistMsgs').children.length) {
+      assistMsg('bot', '안녕하세요! 초록불 지도 도우미예요. 지역·신호·측정·출처·오류 문의를 도와드릴게요. 아래 빠른 버튼을 눌러도 돼요.', { src: currentSourceText() });
+    }
+  }
+  function closeAssist() {
+    if (!assistOpen) return;
+    assistOpen = false;
+    $('assistPanel').hidden = true;
+    $('assistBtn').setAttribute('aria-expanded', 'false');
+    document.body.classList.remove('assist-open');
+    $('assistTicket').hidden = true;
+  }
+  function nearestLoaded() {
+    if (!lastPos) return null;
+    var best = null, bd = Infinity;
+    for (var i = 0; i < activeItems.length; i++) {
+      var it = activeItems[i];
+      var d = haversine(lastPos.lat, lastPos.lon, it.lat, it.lon);
+      if (d < bd) { bd = d; best = it; }
+    }
+    return best ? { item: best, dist: bd } : null;
+  }
+  function geoLocate(onOk, onErr) {
+    if (!navigator.geolocation) { onErr(new Error('unsupported')); return; }
+    navigator.geolocation.getCurrentPosition(function (p) {
+      lastPos = { lat: p.coords.latitude, lon: p.coords.longitude };
+      placeMe();
+      onOk(lastPos);
+    }, function (err) { onErr(err); }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 });
+  }
+  function placeMe() {
+    if (!lastPos || !map || !mapReady) return;
+    try {
+      if (!meMarker) {
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="18" fill="rgba(37,99,235,.22)"/><circle cx="32" cy="32" r="10" fill="#2563eb" stroke="#ffffff" stroke-width="4"/></svg>';
+        var uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        meMarker = new kakao.maps.Marker({
+          position: new kakao.maps.LatLng(lastPos.lat, lastPos.lon),
+          image: new kakao.maps.MarkerImage(uri, new kakao.maps.Size(34, 34), { offset: new kakao.maps.Point(17, 17) }),
+          clickable: false, zIndex: 40
+        });
+        meMarker.setMap(map);
+      } else {
+        meMarker.setPosition(new kakao.maps.LatLng(lastPos.lat, lastPos.lon));
+      }
+    } catch (e) {}
+  }
+  function goToMyLocation() {
+    geoLocate(function (pos) {
+      $('locBtn').classList.add('on');
+      var eco = REGION_BY_CODE['eco'];
+      if (eco && pos.lat >= eco.bbox[0] && pos.lat <= eco.bbox[2] && pos.lon >= eco.bbox[1] && pos.lon <= eco.bbox[3]) {
+        flyToRegion('eco');
+      } else {
+        focusCode = null;
+        map.setLevel(5);
+        map.setCenter(new kakao.maps.LatLng(pos.lat, pos.lon));
+        scheduleViewport(160);
+      }
+      toast('내 위치 주변을 불러왔어요');
+    }, function () {
+      toast('위치 권한이 없어요. 검색창에서 지역을 찾거나 주요 지역 칩을 눌러 주세요.');
+      regionBar.hidden = false;
+    });
+  }
+  function findNearest() {
+    geoLocate(function (pos) {
+      placeMe();
+      var tryActive = function () {
+        var near = nearestLoaded();
+        if (near && near.dist < 5000) {
+          selectItem(near.item.id, { pan: true });
+          toast('가장 가까운 곳: ' + near.item.title + ' · ' + fmtDist(near.dist));
+        } else {
+          // 현재 위치가 포함된 지역 샤드를 찾아 로드
+          var reg = REGIONS.filter(function (r) { return pos.lat >= r.bbox[0] && pos.lat <= r.bbox[2] && pos.lon >= r.bbox[1] && pos.lon <= r.bbox[3]; })
+            .sort(function (a, b) { return a.total - b.total; })[0];
+          if (!reg) { toast('주변 데이터가 아직 없어요. 다른 지역을 검색해 보세요.'); return; }
+          focusCode = reg.code;
+          map.setLevel(levelForBBox(reg)); map.setCenter(new kakao.maps.LatLng(pos.lat, pos.lon));
+          scheduleViewport(80);
+          getShard(reg.code).then(function () { scheduleViewport(60); }).catch(function () {});
+          var tries = 0;
+          (function waitNear() {
+            var n2 = nearestLoaded();
+            if (n2) { selectItem(n2.item.id, { pan: true }); toast('가장 가까운 곳: ' + n2.item.title + ' · ' + fmtDist(n2.dist)); }
+            else if (tries++ < 25) setTimeout(waitNear, 120);
+            else toast('가까운 신호를 찾지 못했어요.');
+          })();
+        }
+      };
+      var cur = nearestLoaded();
+      if (cur && cur.dist < 800) { tryActive(); return; }
+      // 현재 보고 있는 지역과 무관하면 내 주변 지역으로 이동
+      var nearReg = REGIONS.filter(function (r) { return pos.lat >= r.bbox[0] && pos.lat <= r.bbox[2] && pos.lon >= r.bbox[1] && pos.lon <= r.bbox[3]; })
+        .sort(function (a, b) { return a.total - b.total; })[0];
+      if (nearReg && (!cur || cur.dist > 3000)) {
+        focusCode = nearReg.code;
+        map.setLevel(levelForBBox(nearReg));
+        map.setCenter(new kakao.maps.LatLng(pos.lat, pos.lon));
+        scheduleViewport(80);
+        getShard(nearReg.code).then(function () { scheduleViewport(60); }).catch(function () {});
+        var tries = 0;
+        (function waitNear2() {
+          var n = nearestLoaded();
+          if (n) { selectItem(n.item.id, { pan: true }); toast('가장 가까운 곳: ' + n.item.title + ' · ' + fmtDist(n.dist)); }
+          else if (tries++ < 25) setTimeout(waitNear2, 120);
+          else toast('가까운 신호를 찾지 못했어요.');
+        })();
+      } else {
+        tryActive();
+      }
+    }, function () {
+      toast('위치 권한을 허용하면 가까운 신호를 찾아드려요. 지금은 지역을 검색해 보세요.');
+    });
+  }
+
+  function openTicketForm(prefill) {
+    $('assistTicket').hidden = false;
+    $('asTicketMsg').hidden = true;
+    var it = selectedId ? itemById[selectedId] : null;
+    var r = it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null);
+    $('asTicketCtx').textContent = it ? ('대상: ' + it.id + ' · ' + (r ? r.label.replace(' (실시간 데모)', '') : '')) : ('대상: 선택한 신호 없음' + (r ? ' · ' + r.label.replace(' (실시간 데모)', '') : ''));
+    if (prefill) $('asTicketType').value = prefill;
+    $('asTicketDesc').focus();
+  }
+  function submitTicket(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var type = $('asTicketType').value;
+    var desc = $('asTicketDesc').value.trim();
+    var msg = $('asTicketMsg');
+    if (desc.length < 3) { msg.hidden = false; msg.textContent = '설명을 세 글자 이상 적어 주세요.'; return; }
+    var chk = moderateText(desc, { maxLen: 120 });
+    if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { msg.hidden = false; msg.textContent = chk.reason; return; }
+    var now = new Date();
+    var rand = '';
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for (var i = 0; i < 4; i++) rand += chars.charAt(Math.floor(Math.random() * chars.length));
+    var no = 'KR-' + fmtDateYmd(now) + '-' + rand;
+    var it = selectedId ? itemById[selectedId] : null;
+    var r = it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null);
+    var t = {
+      no: no, type: type, desc: desc, signalId: it ? it.id : '', region: r ? r.label.replace(' (실시간 데모)', '') : '',
+      createdAt: now.toISOString(), status: '접수(로컬)'
+    };
+    var arr = getTickets(); arr.unshift(t); writeJson(LS.tickets, arr);
+    $('assistTicket').hidden = true;
+    $('asTicketDesc').value = '';
+    msg.hidden = true;
+    var card = ce('div', 'ticket-card');
+    card.appendChild(ce('b', '', no));
+    card.appendChild(document.createTextNode('\n유형: ' + type + ' · 대상: ' + (t.signalId || '선택 없음') + (t.region ? ' (' + t.region + ')' : '') + '\n' + desc + '\n로컬 접수 완료 — Supabase support_tickets 연결 시 자동 전송됩니다.'));
+    var m = assistMsg('bot', '문의가 접수됐어요. 접수 번호를 꼭 보관해 주세요.', { src: currentSourceText() });
+    m.appendChild(card);
+    addActivity('오류·수정 문의 접수 ' + no + ' (' + type + ')');
+    toast('문의 접수 완료 · ' + no);
+  }
+  function answerAssistant(text) {
+    var q = String(text || '').trim();
+    if (!q) return;
+    var src = currentSourceText();
+    var srcShort = src.split('· ').pop();
+    var low = q.toLowerCase();
+    if (/(가까운|근처|주변|내 위치)/.test(q)) {
+      if (lastPos) {
+        var near = nearestLoaded();
+        assistMsg('bot', near ? ('지금 계신 곳에서 가장 가까운 신호는 ' + near.item.title + ' (' + fmtDist(near.dist) + ')예요. 시트를 열어 확인해 보세요.') : '내 위치 기준으로 주변 신호를 찾고 있어요. 잠시만 기다려 주세요.', {
+          src: src, action: { label: '가장 가까운 신호 열기', fn: function () { closeAssist(); findNearest(); } }
+        });
+      } else {
+        assistMsg('bot', '하단의 「가까운 곳」 버튼을 누르면 위치 권한을 묻고, 지금 계신 곳에서 가장 가까운 신호를 찾아 열어드려요. 위치를 허용하지 않아도 검색창에서 지역을 찾을 수 있어요.', { src: src });
+      }
+      return;
+    }
+    if (/(풀\s?사이클|맞추|측정|마법사|스톱워치|신호\s?맞)/.test(q)) {
+      assistMsg('bot', '1) 지도에서 신호를 눌러 시트를 열고 「신호 맞추기」 탭을 누르세요.\n2) 초록이 켜지는 순간 「초록 켜졌어요」\n3) 깜빡이면 「깜빡여요」 (없으면 건너뛰기)\n4) 빨강이 켜지면 「빨강 켜졌어요」\n5) 다시 초록이 켜지면 「다시 초록!」\n→ 초록·점멸·빨강·총 주기가 0.1초 단위(단조 시계)로 계산·저장되고 「주민 실측」으로 바뀌어요. 숫자 입력 탭도 있어요.', { src: src });
+      return;
+    }
+    if (/(잠금|실시간|api|연동|지연)/i.test(q)) {
+      assistMsg('bot', '실시간 API(행안부 15157604 · 서울 T-Data 등)와 연동된 신호는 공식 값이 자동 갱신돼서 로그인해도 수정할 수 없어요. 잠금은 DB(RPC·트리거·RLS)와 화면에서 3중으로 막혀요. 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 배지가 「실시간 연동」에서 「연동 지연」으로 바뀝니다.', { src: src });
+      return;
+    }
+    if (/(출처|기준일|데이터|공공|통계|커버|어디까지|왜\s?없)/.test(q)) {
+      assistMsg('bot', '데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전주 에코시티 기존 자료 632곳(2021 전북 + OSM 보완)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이에요. 자세한 시도별 현황은 상단 i 버튼에 있어요.', { src: src });
+      return;
+    }
+    if (/(오류|신고|문의|수정|틀렸|오입력|누락|제보)/.test(q)) {
+      assistMsg('bot', '오류·수정 문의는 아래 폼에서 유형을 고르고 한 줄 설명을 남겨 주세요. 현재 선택한 신호 ID와 지역이 자동으로 첨부되고, 접수 번호가 발급돼요.', { src: src });
+      openTicketForm();
+      return;
+    }
+    if (/(에코시티|전주|세병)/.test(q)) {
+      assistMsg('bot', '에코시티는 기존 「에코시티 신호」 데이터 632곳(횡단보도 556 · 신호등 그룹 66 · OSM 보완 10)을 그대로 보존했어요. 검색창에 「에코시티」를 치거나 주요 지역 칩으로 이동하세요.', { src: src });
+      return;
+    }
+    if (/(회전|나침반|돌려|북쪽)/.test(q)) {
+      assistMsg('bot', '두 손가락으로 비틀면(모바일) 또는 Shift+드래그(PC)로 지도를 360° 돌릴 수 있어요. 오른쪽 나침반을 누르면 정북으로 돌아오고, ⟲/⟳ 버튼은 30°씩 회전해요. 마커와 클러스터 숫자는 항상 정방향이에요.', { src: src });
+      return;
+    }
+    assistMsg('bot', '지도에서 지역을 검색하거나 주요 지역 칩을 눌러 샤드를 불러오면, 신호를 눌러 시간을 맞추고 한 줄 제보를 남길 수 있어요. 「가까운 신호」·「풀 사이클 맞추는 법」·「실시간 API 잠금 이유」·「오류·수정 문의」를 물어보세요.', { src: src });
+  }
+  function sendAssistantInput(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var input = $('assistInput');
+    var q = input.value.trim();
+    if (!q) return;
+    var chk = moderateText(q, { maxLen: 160 });
+    if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { toast(chk.reason); return; }
+    input.value = '';
+    assistMsg('user', q);
+    setTimeout(function () { answerAssistant(q); }, 140);
+  }
+
+  /* ─────────── Supabase(설정 시) ─────────── */
+  function readCloudConfig() {
+    var mu = document.querySelector('meta[name="supabase-url"]');
+    var mk = document.querySelector('meta[name="supabase-anon-key"]');
+    var u = mu ? String(mu.content || '').trim() : '';
+    var k = mk ? String(mk.content || '').trim() : '';
+    if (/^https?:\/\//.test(u) && k.length > 20 && u.indexOf('__') < 0 && k.indexOf('__') < 0) return { url: u, key: k };
+    return null;
+  }
+  function initCloud() {
+    var c = readCloudConfig();
+    if (!c) { CFG.ready = false; return; }
+    CFG.ready = true; CFG.url = c.url; CFG.key = c.key;
+    if (!(window.supabase && window.supabase.createClient)) { CFG.libMissing = true; CFG.ready = false; return; }
+    try {
+      sb = window.supabase.createClient(c.url, c.key);
+      sb.auth.getSession().then(function (res) {
+        if (res && res.data && res.data.session && res.data.session.user) setCloudUser(res.data.session.user);
+      }).catch(function () {});
+      sb.auth.onAuthStateChange(function (ev, session) {
+        if (session && session.user) setCloudUser(session.user);
+        else { auth.user = null; auth.nick = ''; updateAuthUI(); }
+      });
+      cloudStart();
+    } catch (e) { CFG.ready = false; }
+  }
+  function setCloudUser(u) {
+    auth.user = u;
+    auth.nick = (u.user_metadata && u.user_metadata.nickname) ? String(u.user_metadata.nickname).slice(0, 12) : '이웃';
+    profile.nick = auth.nick; profile.named = true; saveProfile();
+    updateAuthUI();
+  }
+  function cloudSaveSignal(it, cfg, note) {
+    if (!sb || !auth.user || it.locked) return;
+    try {
+      sb.rpc('save_signal_calibration', {
+        p_signal_id: it.id, p_green_sec: cfg.green, p_red_sec: cfg.red, p_warn_sec: cfg.warnSec || 0,
+        p_phase_epoch_ms: cfg.anchorMs, p_phase: cfg.anchorPhase, p_nick: auth.nick, p_note: note
+      }).then(function (res) {
+        if (res && res.error) throw res.error;
+      }).catch(function () {
+        toast('클라우드 공유에 실패해 내 폰에만 저장했어요.');
+      });
+    } catch (e) {
+      toast('클라우드 공유에 실패해 내 폰에만 저장했어요.');
+    }
+  }
+
+  /* ─────────── 클라우드 보정값 읽기 · 실시간 동기화 ───────────
+     예전 에코시티 신호 라이브의 signal_states(공개 읽기)를 그대로 이어받는다.
+     · 부팅 후 signal_states 전체를 한 번 읽어 두고(cloudRows)
+     · postgres_changes 로 실시간 구독 — 다른 사람이 맞춘 값이 바로 반영된다.
+     기존 보정값(에코시티 c-· s-· o- ID 와 전국 cw-· sg- ID 모두)은 getCfg() 가 클라우드 행을 우선 적용한다. */
+  function cloudCfgFromRow(row, def) {
+    var g = Number(row.green_sec), r = Number(row.red_sec);
+    if (!isFinite(g) || !isFinite(r)) return null;
+    return clampCfg({
+      green: g, red: r, warnSec: isNum(Number(row.warn_sec)) && row.warn_sec != null ? Number(row.warn_sec) : null,
+      anchorMs: Number(row.phase_epoch_ms), anchorPhase: row.phase === 'red' ? 'red' : 'green',
+      measured: true, anchored: true, mode: 'cloud',
+      syncCount: Math.max(1, Math.round(Number(row.confirm_count) || 1)),
+      editorNick: row.editor_nick ? String(row.editor_nick).slice(0, 20) : '',
+      updatedAt: row.updated_at ? String(row.updated_at) : ''
+    }, def);
+  }
+  function applyCloudRow(row) {
+    if (!row || !row.id) return false;
+    cloudRows[row.id] = row;
+    var it = itemById[row.id];
+    if (!it || it.locked) return false;
+    var prev = it.cfg || null;
+    delete it.cfg;                      // 다음 getCfg() 가 기기 저장값과 클라우드 행을 다시 비교한다
+    var next = getCfg(it);
+    var changed = !prev || prev.green !== next.green || prev.red !== next.red || prev.warnSec !== next.warnSec ||
+      prev.anchorMs !== next.anchorMs || prev.anchorPhase !== next.anchorPhase;
+    if (next.mode === 'cloud') writeJson(LS.cfg + it.id, next);
+    refreshMarkerVisual(it.id);
+    if (selectedId === it.id) { updateSheetLive(Date.now()); updateSourceLine(it); updateAssistCtx(); }
+    return changed;
+  }
+  function onRemoteState(payload) {
+    var row = payload && payload.new;
+    if (!row || !row.id) return;
+    var isMine = !!(auth.user && row.updated_by === auth.user.id);
+    var it0 = itemById[row.id];
+    var changed = applyCloudRow(row);
+    if (!it0 || isMine || !changed) return;
+    toast('방금 ' + (row.editor_nick || '누군가') + '님이 ' + (it0.title || it0.road || '이 신호') + ' 신호를 맞췄어요');
+  }
+  function cloudStart() {
+    if (!sb) return;
+    cloudRealtime();
+    if (cloudStatesRequested) return;
+    cloudStatesRequested = true;
+    try {
+      sb.from('signal_states').select('*').then(function (res) {
+        if (res && res.error) { cloudStatesRequested = false; return; }
+        var rows = (res && res.data) || [];
+        for (var i = 0; i < rows.length; i++) applyCloudRow(rows[i]);
+      }).catch(function () { cloudStatesRequested = false; });
+    } catch (e) { cloudStatesRequested = false; }
+  }
+  function cloudRealtime() {
+    if (!sb || cloudChannel) return;
+    try {
+      cloudChannel = sb.channel('eco-signal-live')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_states' }, function (payload) { onRemoteState(payload); })
+        .subscribe(function (status) { CFG.live = (status === 'SUBSCRIBED'); });
+    } catch (e) { cloudChannel = null; }
+  }
+
+  /* ─────────── 로그인 · 프로필 모달 바인딩 ─────────── */
+  function setLoginMode(mode) {
+    loginMode = mode;
+    var isUp = mode === 'up';
+    $('lmTabIn').classList.toggle('on', !isUp); $('lmTabIn').setAttribute('aria-selected', !isUp ? 'true' : 'false');
+    $('lmTabUp').classList.toggle('on', isUp); $('lmTabUp').setAttribute('aria-selected', isUp ? 'true' : 'false');
+    $('lmEmailField').hidden = !isUp; $('lmPwField').hidden = !isUp;
+    $('lmNickField').hidden = !isUp;
+    $('lmPw').setAttribute('autocomplete', isUp ? 'new-password' : 'current-password');
+    $('lmSubmit').textContent = isUp ? '회원가입' : '로그인';
+  }
+  function openLoginModal() {
+    closeTransient('login');
+    $('loginModal').hidden = false;
+    $('lmMsg').hidden = true;
+    var nick = $('lmNick'); nick.value = profile.nick || '';
+    if (CFG.ready) {
+      $('lmTabs').hidden = false;
+      $('lmLocal').hidden = true;
+      $('lmTitle').textContent = '로그인';
+      $('lmSub').textContent = '로그인하면 실측한 신호 시간이 모두에게 실시간으로 공유돼요.';
+      $('lmEmail').value = ''; $('lmPw').value = '';
+      setLoginMode('in');
+      if (loginMode === 'in') $('lmEmail').focus();
+    } else {
+      $('lmTabs').hidden = true;
+      $('lmLocal').hidden = false;
+      $('lmTitle').textContent = '시작하기';
+      $('lmSub').textContent = '닉네임만 정하면 바로 프로필과 기여 배지를 쓸 수 있어요.';
+      $('lmEmailField').hidden = true; $('lmPwField').hidden = true; $('lmNickField').hidden = false;
+      $('lmSubmit').textContent = '로컬로 계속하기';
+      $('lmNick').focus();
+    }
+  }
+  function closeLoginModal() { $('loginModal').hidden = true; }
+  function submitLogin(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    var msg = $('lmMsg');
+    function fail(t) { msg.hidden = false; msg.className = 'lm-msg err'; msg.textContent = t; }
+    var nickVal = $('lmNick').value.trim().slice(0, 12);
+    if (!CFG.ready) {
+      if (!nickVal) { fail('닉네임을 입력해 주세요.'); return; }
+      if (nickVal.length < 1 || nickVal.length > 12) { fail('닉네임은 1~12자로 정해 주세요.'); return; }
+      if (BAD_WORDS.test(nickVal) || PHONE_RE.test(nickVal) || EMAIL_RE.test(nickVal) || LINK_RE.test(nickVal) || IMPERSON_RE.test(nickVal)) { fail('사용할 수 없는 닉네임이에요.'); return; }
+      profile.nick = nickVal; profile.named = true; saveProfile();
+      closeLoginModal();
+      updateAuthUI(); updateAssistCtx();
+      toast('로컬 프로필을 만들었어요 · 내 폰에만 저장돼요');
+      openProfile();
+      return;
+    }
+    var email = $('lmEmail').value.trim();
+    var pw = $('lmPw').value;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { fail('이메일 주소를 확인해 주세요.'); return; }
+    if (pw.length < 6) { fail('비밀번호는 6자 이상이어야 해요.'); return; }
+    if (loginMode === 'up') {
+      if (!nickVal || nickVal.length > 12) { fail('닉네임을 1~12자로 정해 주세요.'); return; }
+      if (BAD_WORDS.test(nickVal) || PHONE_RE.test(nickVal) || EMAIL_RE.test(nickVal) || LINK_RE.test(nickVal) || IMPERSON_RE.test(nickVal)) { fail('사용할 수 없는 닉네임이에요.'); return; }
+    }
+    if (!sb) { fail('지금은 로그인 서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요.'); return; }
+    if (loginBusy) return;
+    loginBusy = true; $('lmSubmit').disabled = true;
+    var p = loginMode === 'up'
+      ? sb.auth.signUp({ email: email, password: pw, options: { data: { nickname: nickVal } } })
+      : sb.auth.signInWithPassword({ email: email, password: pw });
+    Promise.resolve(p).then(function (res) {
+      loginBusy = false; $('lmSubmit').disabled = false;
+      if (res && res.error) { fail(translateAuthError(res.error)); return; }
+      var session = res && res.data ? res.data.session : null;
+      if (session && session.user) {
+        setCloudUser(session.user);
+        closeLoginModal();
+        toast('로그인했어요 · 이메일은 비공개예요');
+        openProfile();
+      } else {
+        msg.hidden = false; msg.className = 'lm-msg ok'; msg.textContent = '가입 확인 메일을 보냈어요. 메일함을 확인한 뒤 로그인해 주세요. (메일이 늦게 올 수 있어요)';
+      }
+    }).catch(function () {
+      loginBusy = false; $('lmSubmit').disabled = false;
+      fail('로그인 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    });
+  }
+  function translateAuthError(err) {
+    var m = String((err && err.message) || '');
+    if (/invalid login credentials/i.test(m)) return '이메일 또는 비밀번호가 맞지 않아요.';
+    if (/email not confirmed/i.test(m)) return '이메일 인증이 아직 안 됐어요. 메일함을 확인해 주세요.';
+    if (/already registered|already exists/i.test(m)) return '이미 가입된 이메일이에요. 로그인해 주세요.';
+    if (/rate limit/i.test(m)) return '요청이 너무 잦아요. 잠시 후 다시 시도해 주세요.';
+    return '로그인하지 못했어요. 잠시 후 다시 시도해 주세요.';
+  }
+  function doLogout() {
+    if (sb) { try { sb.auth.signOut().catch(function () {}); } catch (e) {} }
+    auth.user = null; auth.nick = '';
+    closeProfile();
+    updateAuthUI();
+    toast('로그아웃했어요');
+  }
+
+  /* ─────────── 상호 배타 팝오버 ─────────── */
+  function closeTransient(except) {
+    if (except !== 'info') setInfoPop(false);
+    if (except !== 'search') closeSearch();
+    if (except !== 'assist') closeAssist();
+    if (except !== 'profile') closeProfile();
+    if (except !== 'login') closeLoginModal();
+    if (except !== 'ticket' && except !== 'assist') { /* noop */ }
+  }
   function setInfoPop(open) {
     var pop = $('infoPop'), btn = $('infoBtn');
     if (!pop || !btn) return;
     pop.hidden = !open;
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
-  function updateTopVar() {
-    var b = $('topbar').getBoundingClientRect().bottom;
-    document.documentElement.style.setProperty('--top-h', Math.round(b) + 'px');
-    positionDrawerTab();
+  function renderInfoPopover() {
+    if (!INDEX) return;
+    setText($('ipTotals'), '전국 ' + INDEX.totals.regions + '개 지역 · ' + fmtN(INDEX.totals.items) + '곳 (횡단보도 ' + fmtN(INDEX.totals.crosswalks) + ' · 신호등 지점 ' + fmtN(INDEX.totals.signalPoints) + ')');
+    var cov = $('ipCoverage'); clearNode(cov);
+    var have = {};
+    (INDEX.coverageBySido || []).forEach(function (c) {
+      have[c.sido] = c;
+      var row = ce('div', 'ip-cov-row');
+      row.appendChild(ce('b', '', c.short));
+      row.appendChild(ce('span', '', fmtCompact(c.items) + ' · ' + c.regions + '지역'));
+      row.title = c.sido + ' · 횡단보도 ' + fmtN(c.crosswalks) + ' · 신호등 ' + fmtN(c.signalPoints);
+      cov.appendChild(row);
+    });
+    [['부산광역시', '부산'], ['대구광역시', '대구']].forEach(function (p) {
+      if (!have[p[0]]) {
+        var row = ce('div', 'ip-cov-row zero');
+        row.appendChild(ce('b', '', p[1]));
+        row.appendChild(ce('span', '', '0 · 표준데이터 없음'));
+        cov.appendChild(row);
+      }
+    });
+    setText($('ipGap'), '표준데이터 공백: 부산·대구 0건 · 서울은 동작구만 · 전북은 군산·진안·무주 중심(전주 에코시티는 기존 2021 자료로 보존) · 인천·제주 등은 일부 시군구만 수록돼 있어요.');
+    var src = $('ipSources'); clearNode(src);
+    var rows = [
+      ['전국횡단보도표준데이터 (15028201)', '58,852건 · 최신 기준일 2026-11-19 · 공공데이터포털 이용허락범위 안내(출처표시 권장)'],
+      ['전국신호등표준데이터 (15028198)', '78,717행 → 좌표 5자리 그룹 45,212지점 · 최신 기준일 2026-11-25 · 동일 라이선스'],
+      ['전주 에코시티 기존 자료', '632곳(횡단보도 556 · 신호등 66 · OSM 10) · 전북특별자치도 2021(제2유형) + © OpenStreetMap contributors(ODbL)'],
+      ['실시간 API(잠금 데모)', '행안부 15157604 · 울산 C-ITS — 지도에는 시뮬레이션 데모 1건 표시, 로그인해도 수정 불가']
+    ];
+    rows.forEach(function (p) {
+      var d = ce('div', 'ip-src-row');
+      d.appendChild(ce('b', '', p[0]));
+      d.appendChild(document.createTextNode(p[1]));
+      src.appendChild(d);
+    });
   }
 
+  /* ─────────── 라이브 틱 ─────────── */
+  function tick() {
+    var now = Date.now();
+    if (sheetOpen) {
+      updateSheetLive(now);
+      updateWizardClock(performance.now());
+    }
+    updateAssistCtxTick(now);
+  }
+  var lastCtxTick = 0;
+  function updateAssistCtxTick(now) {
+    if (!sheetOpen || now - lastCtxTick < 1000) return;
+    lastCtxTick = now;
+    var it = selectedId ? itemById[selectedId] : null;
+    if (it && it.locked) {
+      // 연동 지연 규칙: 45초 넘게 응답이 없으면 배지·마커가 '연동 지연'으로 바뀐다
+      var stale = isApiStale(it, now);
+      if (!!it._staleShown !== stale) {
+        it._staleShown = stale;
+        refreshMarkerVisual(it.id);
+        updateSourceLine(it);
+        updateAssistCtx();
+      }
+    }
+  }
+  function startTick() {
+    if (tickTimer) clearInterval(tickTimer);
+    tickTimer = setInterval(tick, 250);
+  }
+
+  /* ─────────── 토스트 · 오류 ─────────── */
+  function toast(msg) {
+    var t = $('toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+  }
+  function hideBoot() { var b = $('boot'); if (b) b.hidden = true; }
+  function showAppError(msg) {
+    var e = $('appError');
+    if (e) { $('appErrorMsg').textContent = msg; e.hidden = false; }
+    hideBoot();
+  }
+
+  /* ─────────── UI 바인딩 ─────────── */
+  function updateTopVar() {
+    var tb = $('topbar');
+    if (!tb) return;
+    var b = tb.getBoundingClientRect().bottom;
+    document.documentElement.style.setProperty('--top-h', Math.round(b) + 'px');
+  }
   function bindUI() {
+    // 검색
+    var si = $('searchInput');
+    si.addEventListener('focus', function () { openSearch(); });
+    si.addEventListener('click', function () { if (!searchOpen) openSearch(); });
+    si.addEventListener('input', function () { updateSearchClear(); renderSearchDrop(si.value); });
+    si.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { closeSearch(); si.blur(); return; }
+      if (!searchResults.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        var dir = e.key === 'ArrowDown' ? 1 : -1;
+        searchIdx = (searchIdx + dir + searchResults.length) % searchResults.length;
+        var nodes = $('searchDrop').querySelectorAll('.sdi');
+        for (var i = 0; i < nodes.length; i++) nodes[i].classList.toggle('on', i === searchIdx);
+        if (nodes[searchIdx]) nodes[searchIdx].scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        chooseSearchEntry(searchResults[searchIdx >= 0 ? searchIdx : 0]);
+      }
+    });
+    $('searchClear').addEventListener('click', function (e) {
+      e.stopPropagation();
+      si.value = ''; updateSearchClear(); renderSearchDrop(''); si.focus();
+    });
+
     // 필터 칩
     $('chips').addEventListener('click', function (e) {
-      var chip = e.target.closest ? e.target.closest('.chip') : null;
+      var chip = e.target.closest ? e.target.closest('.chip[data-f]') : null;
       if (!chip) return;
       var f = chip.getAttribute('data-f');
-      if (f) toggleLayer(f);
+      filt[f] = !filt[f];
+      syncChipUI();
+      rebuildActiveMarkers();
     });
-    $('chipNear').addEventListener('click', findNearest);
-    $('chipFav').addEventListener('click', toggleFavFilter);
+    $('chipFav').addEventListener('click', function () {
+      favOnly = !favOnly;
+      syncChipUI();
+      rebuildActiveMarkers();
+      if (favOnly && !Object.keys(favs).length) toast('아직 즐겨찾기한 신호가 없어요. 신호 시트의 별을 눌러 추가해 보세요.');
+    });
 
     // 지도 조작
-    $('zoomIn').addEventListener('click', function () {
-      if (!map) return;
-      map.setLevel(Math.max(1, map.getLevel() - 1));
-    });
-    $('zoomOut').addEventListener('click', function () {
-      if (!map) return;
-      map.setLevel(Math.min(14, map.getLevel() + 1));
-    });
-    var skyOn = false;
-    $('mapTypeBtn').addEventListener('click', function () {
-      if (!map) return;
-      var next = !skyOn;
-      try {
-        var id = next ? (kakao.maps.MapTypeId.SKYVIEW || 'SKYVIEW') : kakao.maps.MapTypeId.ROADMAP;
-        map.setMapTypeId(id);
-        skyOn = next;
-        $('mapTypeBtn').classList.toggle('sky', skyOn);
-        $('mapTypeBtn').setAttribute('aria-pressed', skyOn ? 'true' : 'false');
-        $('mapTypeBtn').setAttribute('aria-label', skyOn ? '일반 지도로 전환' : '스카이뷰로 전환');
-        $('mapTypeBtn').title = skyOn ? '스카이뷰 → 일반 지도' : '일반 지도 → 스카이뷰';
-        toast(skyOn ? '스카이뷰로 전환했어요' : '일반 지도로 전환했어요');
-      } catch (e) {
-        toast('스카이뷰로 전환하지 못했어요.');
-      }
-    });
-    $('locBtn').addEventListener('click', toggleTracking);
-
-    // 회전 버튼 · 나침반 (탭 = 정북 복귀, 마우스로 끌면 회전)
+    $('zoomIn').addEventListener('click', function () { if (!map) return; focusCode = null; map.setLevel(Math.max(1, map.getLevel() - 1)); scheduleViewport(140); });
+    $('zoomOut').addEventListener('click', function () { if (!map) return; focusCode = null; map.setLevel(Math.min(14, map.getLevel() + 1)); scheduleViewport(140); });
     $('rotLeft').addEventListener('click', function () { animateRot(rotDeg - 30, 260); });
     $('rotRight').addEventListener('click', function () { animateRot(rotDeg + 30, 260); });
-    var rotBtn = $('rotBtn');
-    var cmpDrag = null;
-    if (rotBtn) {
-      rotBtn.addEventListener('pointerdown', function (e) {
-        if (e.pointerType === 'touch' || e.button !== 0) return;
-        var r = rotBtn.getBoundingClientRect();
-        var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-        cmpDrag = { id: e.pointerId, cx: cx, cy: cy, sx: e.clientX, sy: e.clientY, a: Math.atan2(e.clientY - cy, e.clientX - cx), moved: false };
-        try { rotBtn.setPointerCapture(e.pointerId); } catch (err) {}
-      });
-      rotBtn.addEventListener('pointermove', function (e) {
-        if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
-        if (!cmpDrag.moved && Math.hypot(e.clientX - cmpDrag.sx, e.clientY - cmpDrag.sy) < 5) return;
-        cmpDrag.moved = true;
-        var a = Math.atan2(e.clientY - cmpDrag.cy, e.clientX - cmpDrag.cx);
-        var da = normDeg((a - cmpDrag.a) * 180 / Math.PI);
-        cmpDrag.a = a;
-        stopRotAnim();
-        applyRot(rotDeg - da);
-        e.preventDefault();
-      });
-      function cmpEnd(e) {
-        if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
-        if (cmpDrag.moved) lastDragEndAt = Date.now();
-        cmpDrag = null;
-      }
-      rotBtn.addEventListener('pointerup', cmpEnd);
-      rotBtn.addEventListener('pointercancel', cmpEnd);
-      rotBtn.addEventListener('click', function () {
-        if (Date.now() - lastDragEndAt < 300) return;
-        if (!isRotated()) { toast('이미 정북 방향이에요'); return; }
-        animateRot(0, 320);
-        toast('정북 방향으로 맞췄어요');
-      });
+    var rotBtn = $('rotBtn'), cmpDrag = null;
+    rotBtn.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'touch' || e.button !== 0) return;
+      var r = rotBtn.getBoundingClientRect();
+      var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      cmpDrag = { id: e.pointerId, cx: cx, cy: cy, sx: e.clientX, sy: e.clientY, a: Math.atan2(e.clientY - cy, e.clientX - cx), moved: false };
+      try { rotBtn.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    rotBtn.addEventListener('pointermove', function (e) {
+      if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
+      if (!cmpDrag.moved && Math.hypot(e.clientX - cmpDrag.sx, e.clientY - cmpDrag.sy) < 5) return;
+      cmpDrag.moved = true;
+      var a = Math.atan2(e.clientY - cmpDrag.cy, e.clientX - cmpDrag.cx);
+      var da = normDeg((a - cmpDrag.a) * 180 / Math.PI);
+      cmpDrag.a = a;
+      stopRotAnim();
+      applyRot(rotDeg - da);
+      e.preventDefault();
+    });
+    function cmpEnd(e) {
+      if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
+      if (cmpDrag.moved) lastDragEndAt = Date.now();
+      cmpDrag = null;
     }
+    rotBtn.addEventListener('pointerup', cmpEnd);
+    rotBtn.addEventListener('pointercancel', cmpEnd);
+    rotBtn.addEventListener('click', function () {
+      if (Date.now() - lastDragEndAt < 350) return;
+      if (!isRotated()) { toast('이미 정북 방향이에요'); return; }
+      animateRot(0, 320);
+      toast('정북 방향으로 맞췄어요');
+    });
     bindRotGestures();
+    $('mapTypeBtn').addEventListener('click', function () {
+      if (!map) return;
+      var next = !mapSky;
+      try {
+        map.setMapTypeId(next ? (kakao.maps.MapTypeId.SKYVIEW || 'SKYVIEW') : kakao.maps.MapTypeId.ROADMAP);
+        mapSky = next;
+        $('mapTypeBtn').classList.toggle('sky', mapSky);
+        $('mapTypeBtn').setAttribute('aria-pressed', mapSky ? 'true' : 'false');
+        $('mapTypeBtn').setAttribute('aria-label', mapSky ? '일반 지도로 전환' : '스카이뷰로 전환');
+        toast(mapSky ? '스카이뷰로 전환했어요' : '일반 지도로 전환했어요');
+      } catch (e) { toast('지도 종류를 바꾸지 못했어요.'); }
+    });
 
-    // 데이터 안내 팝오버
+    // 정보 팝오버
     $('infoBtn').addEventListener('click', function (e) {
       e.stopPropagation();
-      setInfoPop($('infoPop').hidden);
+      var open = $('infoPop').hidden;
+      if (open) closeTransient('info');
+      setInfoPop(open);
     });
     $('infoClose').addEventListener('click', function () { setInfoPop(false); });
     $('infoPop').addEventListener('click', function (e) { e.stopPropagation(); });
-    document.addEventListener('click', function () {
-      if (!$('infoPop').hidden) setInfoPop(false);
-    });
 
-    // 이메일 인증 안내 카드
-    $('anOk').addEventListener('click', hideAuthNotice);
-    $('anClose').addEventListener('click', hideAuthNotice);
-    $('anLogin').addEventListener('click', function () { hideAuthNotice(); openLoginModal({ gate: false }); });
+    // FAB · 도우미
+    $('locBtn').addEventListener('click', goToMyLocation);
+    $('btnNear').addEventListener('click', findNearest);
+    $('assistBtn').addEventListener('click', function () { if (assistOpen) closeAssist(); else openAssist(); });
+    $('assistClose').addEventListener('click', closeAssist);
+    $('assistQuick').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button[data-q]') : null;
+      if (!b) return;
+      var q = b.getAttribute('data-q');
+      if (q === 'ticket') { openTicketForm(); return; }
+      var qmap = { near: '가까운 신호 찾는 법', wizard: '풀 사이클 맞추는 법', lock: '실시간 API 잠금 이유' };
+      assistMsg('user', qmap[q] || q);
+      setTimeout(function () { answerAssistant(qmap[q] || q); }, 120);
+    });
+    $('assistForm').addEventListener('submit', sendAssistantInput);
+    $('assistTicket').addEventListener('submit', submitTicket);
+    $('asTicketCancel').addEventListener('click', function () { $('assistTicket').hidden = true; });
 
     // 시트
     $('shClose').addEventListener('click', closeSheet);
     $('shFav').addEventListener('click', function () { if (selectedId) toggleFav(selectedId); });
-    $('shFocus').addEventListener('click', openFocus);
-    $('shAdjust').addEventListener('click', openDrawer);
-    $('shGreen').addEventListener('click', function () { quickSync('green'); });
-    $('shRed').addEventListener('click', function () { quickSync('red'); });
-    $('shOfficial').addEventListener('click', function (e) {
-      var btn = e.target.closest ? e.target.closest('[data-jump]') : null;
-      if (!btn) return;
-      var jid = btn.getAttribute('data-jump');
-      if (jid && byId[jid]) selectItem(jid, { pan: true, reveal: true });
-    });
+    $('tabInfo').addEventListener('click', function () { setTab('info'); });
+    $('tabMeasure').addEventListener('click', function () { if (!$('tabMeasure').disabled) setTab('measure'); });
+    $('tabComments').addEventListener('click', function () { setTab('comments'); });
+    $('wzMain').addEventListener('click', wzTap);
+    $('wzSkip').addEventListener('click', wzSkip);
+    $('wzReset').addEventListener('click', function () { resetWizard(false); renderWizard(); });
+    $('wzTabTap').addEventListener('click', function () { setWzTab('tap'); });
+    $('wzTabNum').addEventListener('click', function () { setWzTab('num'); });
+    $('wzNumSave').addEventListener('click', saveNumericInput);
+    $('cmtForm').addEventListener('submit', submitComment);
 
-    // 집중 카드
-    $('fcClose').addEventListener('click', closeFocus);
-    $('focus').addEventListener('click', function (e) { if (e.target === $('focus')) closeFocus(); });
-
-    // 드로어
-    $('drawerTab').addEventListener('click', openDrawer);
-    $('drClose').addEventListener('click', closeDrawer);
-    $('drawerBackdrop').addEventListener('click', closeDrawer);
-    $('drGreen').addEventListener('click', function () { quickSync('green'); });
-    $('drRed').addEventListener('click', function () { quickSync('red'); });
-    $('drawer').addEventListener('click', function (e) {
-      var btn = e.target.closest ? e.target.closest('.nbtn') : null;
-      if (!btn) return;
-      nudge(btn.getAttribute('data-k'), parseInt(btn.getAttribute('data-d'), 10) || 0);
-    });
-    $('swStart').addEventListener('click', swStartClick);
-    $('swLap').addEventListener('click', swLapClick);
-    $('swApply').addEventListener('click', swApplyClick);
-    $('swReset').addEventListener('click', function () { swReset(); });
-    $('vibeToggle').addEventListener('click', function () {
-      setVibe(!vibeOn);
-      toast(vibeOn ? '초록 5초 전 진동 알림을 켰어요' : '진동 알림을 껐어요');
-    });
-    $('drReset').addEventListener('click', resetDemo);
-
-    // 로그인 · 로그인 모달
-    $('authBtn').addEventListener('click', function () { openLoginModal({ gate: false }); });
-    $('authLogout').addEventListener('click', doLogout);
-    $('lmClose').addEventListener('click', function () { closeLoginModal(false); });
-    $('lmBackdrop').addEventListener('click', function () { closeLoginModal(false); });
-    $('lmTabIn').addEventListener('click', function () { setLoginMode('in'); clearLoginMsg(); if (loginMode === 'in' && sb) $('lmEmail').focus(); });
-    $('lmTabUp').addEventListener('click', function () { setLoginMode('up'); clearLoginMsg(); if (sb) $('lmNick').focus(); });
+    // 프로필·로그인
+    $('authBtn').addEventListener('click', openLoginModal);
+    $('profileBtn').addEventListener('click', openProfile);
+    $('pmClose').addEventListener('click', closeProfile);
+    $('pmBackdrop').addEventListener('click', closeProfile);
+    $('pmNickSave').addEventListener('click', saveNickname);
+    $('pmNick').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveNickname(); } });
+    $('pmLogout').addEventListener('click', doLogout);
+    $('lmClose').addEventListener('click', closeLoginModal);
+    $('lmBackdrop').addEventListener('click', closeLoginModal);
+    $('lmTabIn').addEventListener('click', function () { setLoginMode('in'); $('lmMsg').hidden = true; });
+    $('lmTabUp').addEventListener('click', function () { setLoginMode('up'); $('lmMsg').hidden = true; });
     $('lmForm').addEventListener('submit', submitLogin);
-    $('lmTemp').addEventListener('click', function () {
-      var fn = pendingGate;
-      pendingGate = null;
-      closeLoginModal(true);
-      if (fn) fn();
-    });
 
-    // 하단 시트 탭(신호 정보 / 보정 기록)
-    $('tabInfo').addEventListener('click', function () { setSheetTab('info'); });
-    $('tabHistory').addEventListener('click', function () { setSheetTab('history'); });
-    $('histList').addEventListener('click', onHistoryClick);
+    // 바깥 클릭 닫기 (상호 배타)
+    document.addEventListener('pointerdown', function (e) {
+      var t = e.target;
+      if (searchOpen && !(t.closest && t.closest('#searchWrap'))) closeSearch();
+      if (!$('infoPop').hidden && !(t.closest && (t.closest('#infoPop') || t.closest('#infoBtn')))) setInfoPop(false);
+      if (assistOpen && !(t.closest && (t.closest('#assistPanel') || t.closest('#assistBtn')))) closeAssist();
+    }, true);
 
-    // 오류 재시도
-    $('mapErrorRetry').addEventListener('click', function () { location.reload(); });
-
-    // 키보드
+    // 키보드 Escape
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      if ($('loginModal') && !$('loginModal').hidden) { closeLoginModal(false); return; }
-      if ($('infoPop') && !$('infoPop').hidden) { setInfoPop(false); return; }
-      if ($('authNotice') && !$('authNotice').hidden) { hideAuthNotice(); return; }
-      if (focusOpen) closeFocus();
-      else if (drawerOpen) closeDrawer();
-      else if (sheetOpen) closeSheet();
+      if (!$('loginModal').hidden) { closeLoginModal(); return; }
+      if (!$('profileModal').hidden) { closeProfile(); return; }
+      if (!$('assistTicket').hidden) { $('assistTicket').hidden = true; return; }
+      if (assistOpen) { closeAssist(); return; }
+      if (!$('infoPop').hidden) { setInfoPop(false); return; }
+      if (searchOpen) { closeSearch(); return; }
+      if (sheetOpen) closeSheet();
     });
 
-    // 리사이즈
+    // 리사이즈 · 회전
     var rsT = 0;
-    window.addEventListener('resize', function () {
-      updateTopVar();
-      updateStageSize();
-      positionDrawerTab();
+    function onResize() {
+      updateTopVar(); updateStageSize();
+      if (sheetOpen) applySheetSnap(sheetSnap);
       clearTimeout(rsT);
       rsT = setTimeout(function () {
         if (map && mapReady && map.relayout) { try { map.relayout(); } catch (e) {} }
+        scheduleViewport(160);
+        updateTopVar();
       }, 160);
-    });
-    window.addEventListener('orientationchange', function () {
-      setTimeout(function () { updateTopVar(); updateStageSize(); positionDrawerTab(); if (map && mapReady && map.relayout) { try { map.relayout(); } catch (e) {} } }, 250);
-    });
+    }
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', function () { setTimeout(onResize, 250); });
+
+    // 온라인/오프라인
+    function syncOnline() {
+      var off = navigator.onLine === false;
+      $('offlineBar').hidden = !off;
+    }
+    window.addEventListener('online', function () { syncOnline(); toast('다시 연결됐어요'); });
+    window.addEventListener('offline', function () { syncOnline(); });
+    syncOnline();
   }
 
   /* ─────────── 부팅 ─────────── */
   function boot() {
-    authRedirect = readAuthRedirect();
+    sheetEl = $('sheet'); regionBar = $('regionBar');
+    loadLocalState();
     bindUI();
+    initSheetDrag();
+    updateSearchClear();
+    updateAssistCtx();
     initCloud();
-    if (authRedirect && authRedirect.has && !sb) {
-      // 클라우드 설정이 없는 환경: 주소만 찍히지 않게 정리
-      if (authRedirect.error) showAuthNotice('err');
-      clearAuthUrl();
-      authRedirect = null;
-    }
     updateAuthUI();
-    updateDrawerAuthHint();
-    updateTopVar();
-    $('vibeToggle').setAttribute('aria-checked', vibeOn ? 'true' : 'false');
-    var sdkTimeout = setTimeout(function () {
-      if (!mapReady) showError('지도를 불러오는 데 시간이 오래 걸리고 있어요. 네트워크를 확인한 뒤 새로고침해 주세요.');
-    }, 9000);
-
-    fetch('data.json', { cache: 'no-store' })
-      .then(function (r) {
-        if (!r.ok) throw new Error('data ' + r.status);
-        return r.json();
-      })
-      .then(function (d) {
-        data = d;
-        buildItems(d);
-        setChipCounts(d);
-        $('vibeToggle').setAttribute('aria-checked', vibeOn ? 'true' : 'false');
+    setTimeout(updateTopVar, 80);
+    setTimeout(updateTopVar, 500);
+    // data.json = { index: <index.json>, shards: { 'eco-legacy.json': …, 'shards/11590.json': … } } 단일 번들
+    // (cache: 'no-cache' → ETag 재검증만 하고 바뀌지 않았으면 304로 캐시 본문 재사용)
+    fetch('data.json', { cache: 'no-cache' })
+      .then(function (r) { if (!r.ok) throw new Error('data ' + r.status); return r.json(); })
+      .then(function (bundle) {
+        var idx = (bundle && bundle.index) || null;
+        if (!idx || !idx.regions) throw new Error('bad data bundle');
+        SHARDS = bundle.shards || {};
+        INDEX = idx;
+        REGIONS = idx.regions || [];
+        REGION_BY_CODE = {};
+        REGIONS.forEach(function (r) { REGION_BY_CODE[r.code] = r; });
         updateTopVar();
+        buildSearchEntries();
+        renderRegionChips();
+        renderInfoPopover();
         initMap();
-        cloudStart();
       })
       .catch(function () {
-        clearTimeout(sdkTimeout);
-        showError('데이터를 불러오지 못했어요. 잠시 후 새로고침해 주세요.');
+        showAppError('데이터를 불러오지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.');
       });
+    $('appErrorRetry').addEventListener('click', function () { location.reload(); });
+    $('sheetGrip').addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSheetSnap(sheetSnap === 'peek' ? 'full' : 'peek'); } });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
+
+  /* ─────────── 검증·디버그 훅 ─────────── */
+  window.__krApp = {
+    state: function () {
+      var it = selectedId ? itemById[selectedId] : null;
+      return {
+        mapReady: mapReady, indexLoaded: !!INDEX, viewMode: viewMode, level: map && map.getLevel ? map.getLevel() : null,
+        activeCount: activeItems.length, bubbleCount: bubbles.length,
+        loadedCodes: Object.keys(markersByCode), shardCache: shardCache.size,
+        selectedId: selectedId, sheetOpen: sheetOpen, tab: sheetTab, sheetSnap: sheetSnap,
+        rotDeg: rotDeg, searchOpen: searchOpen, assistOpen: assistOpen,
+        infoOpen: !$('infoPop').hidden, profileOpen: !$('profileModal').hidden, loginOpen: !$('loginModal').hidden,
+        toast: $('toast').textContent, offline: !$('offlineBar').hidden,
+        cloudRows: Object.keys(cloudRows).length, cloudLive: !!CFG.live,
+        selectedState: it ? itemState(it) : null,
+        cfg: it && !it.locked ? getCfg(it) : null,
+        wizard: { step: wz.step, skipped: wz.skipped, done: wz.done },
+        markerRel: mapReady ? 'ok' : 'pending'
+      };
+    },
+    select: function (id) { return selectItem(id, { pan: false }); },
+    flyTo: function (code) { flyToRegion(code); },
+    korea: function () { flyToKorea(); },
+    setDemoApiStale: function (v) {
+      var found = false;
+      Object.keys(itemById).forEach(function (id) {
+        var it = itemById[id];
+        if (it.locked && it.demo) { it.apiStale = !!v; found = true; refreshMarkerVisual(id); }
+      });
+      if (sheetOpen) { updateSheetLive(Date.now()); updateSourceLine(selectedId ? itemById[selectedId] : null); }
+      updateAssistCtx();
+      return found;
+    },
+    regionCodes: function () { return REGIONS.map(function (r) { return r.code; }); },
+    // 검증용: 실시간 signal_states 변경 페이로드를 그대로 흘려 넣어 본다(원격 행 형태).
+    remoteState: function (row) { onRemoteState({ new: row }); },
+    search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); }
+  };
 })();

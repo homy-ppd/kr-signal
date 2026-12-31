@@ -1,0 +1,354 @@
+{
+  "generatedAt": "2027-01-01T00:54:06+09:00",
+  "downloaded": {
+    "crosswalkRows": 58852,
+    "signalRows": 78717,
+    "totalRawRows": 137569
+  },
+  "converted": {
+    "crosswalkItems": 58852,
+    "signalPoints": 45212,
+    "standardPointsTotal": 104064,
+    "ecoLegacyItems": 632,
+    "appPointsTotal": 104696,
+    "signalRowsGroupedAway": 33505
+  },
+  "regions": 93,
+  "shards": 92,
+  "size": {
+    "indexBytes": 32696,
+    "indexGzipBytes": 8306,
+    "shardBytes": 8806322,
+    "shardGzipBytes": 2012355,
+    "ecoLegacyBytes": 233020,
+    "ecoLegacyGzipBytes": 14473,
+    "totalBytes": 9072038,
+    "largestShard": {
+      "code": "30200",
+      "label": "대전 유성구",
+      "rawBytes": 692952,
+      "gzipBytes": 139483
+    }
+  },
+  "coverageBySido": [
+    {
+      "sido": "대전광역시",
+      "short": "대전",
+      "regions": 5,
+      "crosswalks": 9393,
+      "signalPoints": 19910,
+      "items": 29303,
+      "labels": [
+        "대전 대덕구",
+        "대전 동구",
+        "대전 서구",
+        "대전 유성구",
+        "대전 중구"
+      ]
+    },
+    {
+      "sido": "경기도",
+      "short": "경기",
+      "regions": 19,
+      "crosswalks": 16988,
+      "signalPoints": 10748,
+      "items": 27736,
+      "labels": [
+        "경기 과천시",
+        "경기 광명시",
+        "경기 구리시",
+        "경기 남양주시",
+        "경기 동두천시",
+        "경기 성남시 분당구",
+        "경기 성남시 수정구",
+        "경기 성남시 중원구",
+        "경기 수원시",
+        "경기 안산시",
+        "경기 양주시",
+        "경기 여주시",
+        "경기 오산시",
+        "경기 의왕시",
+        "경기 의정부시",
+        "경기 이천시",
+        "경기 파주시",
+        "경기 포천시",
+        "경기 하남시"
+      ]
+    },
+    {
+      "sido": "전북특별자치도",
+      "short": "전북",
+      "regions": 7,
+      "crosswalks": 5968,
+      "signalPoints": 4045,
+      "items": 10023,
+      "labels": [
+        "전주 에코시티(시범)",
+        "전북 군산시",
+        "전북 무주군",
+        "전북 익산시",
+        "전북 전주시 덕진구",
+        "전북 전주시 완산구",
+        "전북 진안군"
+      ]
+    },
+    {
+      "sido": "경상남도",
+      "short": "경남",
+      "regions": 9,
+      "crosswalks": 7154,
+      "signalPoints": 1529,
+      "items": 8683,
+      "labels": [
+        "경남 거제시",
+        "경남 거창군",
+        "경남 김해시",
+        "경남 남해군",
+        "경남 산청군",
+        "경남 양산시",
+        "경남 통영시",
+        "경남 하동군",
+        "경남 합천군"
+      ]
+    },
+    {
+      "sido": "경상북도",
+      "short": "경북",
+      "regions": 13,
+      "crosswalks": 4558,
+      "signalPoints": 3071,
+      "items": 7629,
+      "labels": [
+        "경북 경주시",
+        "경북 구미시",
+        "경북 봉화군",
+        "경북 상주시",
+        "경북 영덕군",
+        "경북 영양군",
+        "경북 예천군",
+        "경북 의성군",
+        "경북 청도군",
+        "경북 청송군",
+        "경북 포항시",
+        "경북 포항시 남구",
+        "경북 포항시 북구"
+      ]
+    },
+    {
+      "sido": "충청남도",
+      "short": "충남",
+      "regions": 10,
+      "crosswalks": 4348,
+      "signalPoints": 2428,
+      "items": 6776,
+      "labels": [
+        "충남 공주시",
+        "충남 논산시",
+        "충남 부여군",
+        "충남 서산시",
+        "충남 서천군",
+        "충남 아산시",
+        "충남 예산군",
+        "충남 천안시",
+        "충남 청양군",
+        "충남 태안군"
+      ]
+    },
+    {
+      "sido": "전남광주통합특별시",
+      "short": "전남광주",
+      "regions": 16,
+      "crosswalks": 3477,
+      "signalPoints": 1827,
+      "items": 5304,
+      "labels": [
+        "전남광주 강진군",
+        "전남광주 곡성군",
+        "전남광주 광양시",
+        "전남광주 구례군",
+        "전남광주 담양군",
+        "전남광주 목포시",
+        "전남광주 무안군",
+        "전남광주 북구",
+        "전남광주 순천시",
+        "전남광주 신안군",
+        "전남광주 여수시",
+        "전남광주 영광군",
+        "전남광주 완도군",
+        "전남광주 장성군",
+        "전남광주 함평군",
+        "전남광주 해남군"
+      ]
+    },
+    {
+      "sido": "강원특별자치도",
+      "short": "강원",
+      "regions": 7,
+      "crosswalks": 1246,
+      "signalPoints": 860,
+      "items": 2106,
+      "labels": [
+        "강원 강릉시",
+        "강원 동해시",
+        "강원 삼척시",
+        "강원 인제군",
+        "강원 정선군",
+        "강원 태백시",
+        "강원 평창군"
+      ]
+    },
+    {
+      "sido": "제주특별자치도",
+      "short": "제주",
+      "regions": 1,
+      "crosswalks": 2016,
+      "signalPoints": 0,
+      "items": 2016,
+      "labels": [
+        "제주 서귀포시"
+      ]
+    },
+    {
+      "sido": "울산광역시",
+      "short": "울산",
+      "regions": 1,
+      "crosswalks": 1780,
+      "signalPoints": 0,
+      "items": 1781,
+      "labels": [
+        "울산 남구"
+      ]
+    },
+    {
+      "sido": "서울특별시",
+      "short": "서울",
+      "regions": 1,
+      "crosswalks": 1057,
+      "signalPoints": 535,
+      "items": 1592,
+      "labels": [
+        "서울 동작구"
+      ]
+    },
+    {
+      "sido": "인천광역시",
+      "short": "인천",
+      "regions": 1,
+      "crosswalks": 1284,
+      "signalPoints": 0,
+      "items": 1284,
+      "labels": [
+        "인천 남동구"
+      ]
+    },
+    {
+      "sido": "충청북도",
+      "short": "충북",
+      "regions": 2,
+      "crosswalks": 91,
+      "signalPoints": 281,
+      "items": 372,
+      "labels": [
+        "충북 단양군",
+        "충북 제천시"
+      ]
+    },
+    {
+      "sido": "세종특별자치시",
+      "short": "세종",
+      "regions": 1,
+      "crosswalks": 48,
+      "signalPoints": 44,
+      "items": 92,
+      "labels": [
+        "세종 세종시"
+      ]
+    }
+  ],
+  "coverageGaps": {
+    "wholeSidoMissingInStandard": [
+      "부산광역시",
+      "대구광역시"
+    ],
+    "note": "전북특별자치도는 군산·진안·무주만 표준데이터에 있고 전주시(에코시티)는 기존 전북 2021 자료로 보존. 서울은 동작구만, 인천은 1개 구, 제주는 1개 시 등 지역 편차 큼."
+  },
+  "unmatchedRegions": [],
+  "invalidCoords": {
+    "cw": 0,
+    "sg": 0
+  },
+  "topRegions": [
+    {
+      "code": "30200",
+      "label": "대전 유성구",
+      "cw": 2896,
+      "sg": 6342
+    },
+    {
+      "code": "30170",
+      "label": "대전 서구",
+      "cw": 2431,
+      "sg": 4791
+    },
+    {
+      "code": "30110",
+      "label": "대전 동구",
+      "cw": 1741,
+      "sg": 3576
+    },
+    {
+      "code": "52130",
+      "label": "전북 군산시",
+      "cw": 3990,
+      "sg": 515
+    },
+    {
+      "code": "47190",
+      "label": "경북 구미시",
+      "cw": 2968,
+      "sg": 1304
+    },
+    {
+      "code": "30140",
+      "label": "대전 중구",
+      "cw": 1225,
+      "sg": 2862
+    },
+    {
+      "code": "44130",
+      "label": "충남 천안시",
+      "cw": 3889,
+      "sg": 179
+    },
+    {
+      "code": "41150",
+      "label": "경기 의정부시",
+      "cw": 2352,
+      "sg": 1613
+    },
+    {
+      "code": "41360",
+      "label": "경기 남양주시",
+      "cw": 2401,
+      "sg": 1540
+    },
+    {
+      "code": "48250",
+      "label": "경남 김해시",
+      "cw": 2816,
+      "sg": 658
+    },
+    {
+      "code": "30230",
+      "label": "대전 대덕구",
+      "cw": 1100,
+      "sg": 2339
+    },
+    {
+      "code": "41110",
+      "label": "경기 수원시",
+      "cw": 2064,
+      "sg": 1234
+    }
+  ]
+}
