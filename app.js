@@ -14,13 +14,29 @@
   var INIT_LEVEL = 4;
   var LS = { cfg: 'ecoweb_cfg_', fav: 'ecoweb_fav_', vibe: 'ecoweb_vibe' };
   var STAGE_LABEL = { green: '지금 초록', blink: '지금 점멸', red: '지금 빨강' };
-  var VIS_COLOR = { green: '#10b981', blinkA: '#f59e0b', blinkB: '#fbbf24', red: '#ef4444', gray: '#94a3b8' };
+  var VIS_COLOR = { green: '#10b981', blinkA: '#f59e0b', blinkB: '#fbbf24', red: '#f87171', gray: '#94a3b8' };
+  var DEMO_COLOR = '#94a3b8';   // 실측 전 예시값: 차분한 슬레이트 그레이
+  var NOSIG_COLOR = '#cbd5e1';
   var LAYER_ORDER = ['ped', 'sig', 'osm', 'nosig'];
+  // 작고 정갈한 반투명 슬레이트 링 배지 (28~36px, crisp 흰 테두리, tabular 숫자)
+  function clusterStyle(px, fs, fw, bg) {
+    return {
+      minWidth: px + 'px', height: px + 'px', padding: '0 4px',
+      background: bg, color: '#ffffff', textAlign: 'center', lineHeight: px + 'px',
+      borderRadius: Math.round(px / 2) + 'px', fontSize: fs + 'px', fontWeight: fw,
+      whiteSpace: 'nowrap', letterSpacing: '-.1px',
+      fontVariantNumeric: 'tabular-nums', fontFamily: 'inherit',
+      border: '1.5px solid rgba(255,255,255,.95)',
+      boxShadow: '0 1px 2px rgba(15,23,42,.18), 0 3px 8px rgba(15,23,42,.16)',
+      backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
+      boxSizing: 'border-box'
+    };
+  }
   var CLUSTER_STYLES = [
-    { minWidth: '40px', height: '40px', padding: '0 6px', background: 'rgba(25,31,40,.86)', color: '#fff', textAlign: 'center', lineHeight: '40px', borderRadius: '20px', fontSize: '13px', fontWeight: '700', whiteSpace: 'nowrap' },
-    { minWidth: '46px', height: '46px', padding: '0 6px', background: 'rgba(25,31,40,.9)', color: '#fff', textAlign: 'center', lineHeight: '46px', borderRadius: '23px', fontSize: '13px', fontWeight: '700', whiteSpace: 'nowrap' },
-    { minWidth: '52px', height: '52px', padding: '0 6px', background: 'rgba(37,99,235,.92)', color: '#fff', textAlign: 'center', lineHeight: '52px', borderRadius: '26px', fontSize: '14px', fontWeight: '800', whiteSpace: 'nowrap' },
-    { minWidth: '58px', height: '58px', padding: '0 6px', background: 'rgba(37,99,235,.95)', color: '#fff', textAlign: 'center', lineHeight: '58px', borderRadius: '29px', fontSize: '14px', fontWeight: '800', whiteSpace: 'nowrap' }
+    clusterStyle(28, 11.5, 600, 'rgba(15,23,42,.78)'),
+    clusterStyle(30, 12, 600, 'rgba(15,23,42,.80)'),
+    clusterStyle(33, 12.5, 600, 'rgba(15,23,42,.84)'),
+    clusterStyle(36, 13, 700, 'rgba(15,23,42,.88)')
   ];
 
   /* ─────────── 유틸 ─────────── */
@@ -100,6 +116,9 @@
   var loginMode = 'in';                           // 'in' | 'up'
   var authBusy = false;
   var sheetTab = 'info';                          // 'info' | 'history'
+  var authRedirect = null;                        // 이메일 인증 링크로 돌아왔을 때의 URL 정보
+  var authNoticeShown = false;
+  var authNoticeTimer = 0;
 
   /* ─────────── 신호 계산 (미니앱과 동일한 모델) ─────────── */
   function blinkSecOf(cfg) {
@@ -308,56 +327,60 @@
     }
     return 'M' + pts.join('L') + 'Z';
   }
-  function markerSvg(kind, vis, sel, fav, osm) {
-    var color = VIS_COLOR[vis] || VIS_COLOR.gray;
+  function markerSvg(kind, vis, sel, fav, osm, muted) {
+    var color = muted ? (kind === 'nosig' ? NOSIG_COLOR : DEMO_COLOR) : (VIS_COLOR[vis] || VIS_COLOR.gray);
     var s = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">';
     var inset = sel ? 6 : 5;
     if (sel) {
-      if (kind === 'sig') s += '<rect x="1.5" y="1.5" width="61" height="61" rx="18" fill="none" stroke="#2563eb" stroke-width="3.4"/>';
-      else s += '<circle cx="32" cy="32" r="30" fill="none" stroke="#2563eb" stroke-width="3.4"/>';
+      if (kind === 'sig') s += '<rect x="2" y="2" width="60" height="60" rx="17" fill="none" stroke="#2563eb" stroke-width="3"/>';
+      else s += '<circle cx="32" cy="32" r="29.5" fill="none" stroke="#2563eb" stroke-width="3"/>';
     }
     if (kind === 'sig') {
       var w = 64 - inset * 2;
-      s += '<rect x="' + inset + '" y="' + inset + '" width="' + w + '" height="' + w + '" rx="14" fill="' + color + '" stroke="#ffffff" stroke-width="3.6"/>';
-      var topO = vis === 'red' ? 1 : 0.22;
-      var botO = (vis === 'green' || vis === 'blinkA' || vis === 'blinkB') ? 1 : 0.22;
-      s += '<rect x="22.5" y="12" width="19" height="40" rx="6.5" fill="#ffffff"/>' +
-        '<circle cx="32" cy="21" r="4.4" fill="#ef4444" opacity="' + topO + '"/>' +
-        '<circle cx="32" cy="32" r="4.4" fill="#f59e0b" opacity="0.24"/>' +
-        '<circle cx="32" cy="43" r="4.4" fill="#10b981" opacity="' + botO + '"/>';
+      s += '<rect x="' + inset + '" y="' + inset + '" width="' + w + '" height="' + w + '" rx="13" fill="' + color + '" stroke="#ffffff" stroke-width="3.2"/>';
+      var topO = vis === 'red' ? 1 : 0.2;
+      var botO = (vis === 'green' || vis === 'blinkA' || vis === 'blinkB') ? 1 : 0.2;
+      s += '<rect x="23" y="12.5" width="18" height="39" rx="6" fill="#ffffff"/>' +
+        '<circle cx="32" cy="21" r="4.2" fill="#ef4444" opacity="' + topO + '"/>' +
+        '<circle cx="32" cy="32" r="4.2" fill="#f59e0b" opacity="0.22"/>' +
+        '<circle cx="32" cy="43" r="4.2" fill="#10b981" opacity="' + botO + '"/>';
     } else {
-      var r = 32 - inset - 1.8;
-      s += '<circle cx="32" cy="32" r="' + r + '" fill="' + color + '" stroke="#ffffff" stroke-width="3.6"/>';
+      var r = 32 - inset - 1.6;
+      s += '<circle cx="32" cy="32" r="' + r + '" fill="' + color + '" stroke="#ffffff" stroke-width="3.2"/>';
       if (kind === 'nosig') {
-        s += '<g fill="#ffffff" transform="rotate(-18 32 32)">' +
+        s += '<g fill="#475569" transform="rotate(-18 32 32)">' +
           '<rect x="20.6" y="13" width="5.6" height="38" rx="2.8"/>' +
           '<rect x="29.2" y="13" width="5.6" height="38" rx="2.8"/>' +
           '<rect x="37.8" y="13" width="5.6" height="38" rx="2.8"/></g>';
       } else if (vis === 'red') {
         s += '<circle cx="32" cy="19.4" r="4.4" fill="#fff"/>' +
-          '<path d="M32 25.2 L32 38.2 M32 38.2 L26.6 49.4 M32 38.2 L37.4 49.4 M32 29 L25.6 36.4 M32 29 L38.4 36.4" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>';
+          '<path d="M32 25.2 L32 38.2 M32 38.2 L26.6 49.4 M32 38.2 L37.4 49.4 M32 29 L25.6 36.4 M32 29 L38.4 36.4" fill="none" stroke="#fff" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>';
+      } else if (vis === 'gray') {
+        s += '<circle cx="32" cy="32" r="8.4" fill="none" stroke="#ffffff" stroke-width="3.6"/>';
       } else {
         s += '<circle cx="33.8" cy="20.6" r="4.4" fill="#fff"/>' +
-          '<path d="M32.6 26.4 L30.7 38.4 M30.7 38.4 L25.6 49.2 M30.7 38.4 L37.6 46.6 M32.3 29.8 L38.8 34.6 M31.8 29.8 L25.4 33" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>';
+          '<path d="M32.6 26.4 L30.7 38.4 M30.7 38.4 L25.6 49.2 M30.7 38.4 L37.6 46.6 M32.3 29.8 L38.8 34.6 M31.8 29.8 L25.4 33" fill="none" stroke="#fff" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>';
       }
     }
     if (fav) {
-      s += '<circle cx="13" cy="13" r="10" fill="#fbbf24" stroke="#ffffff" stroke-width="2.4"/>' +
-        '<path d="' + starPath(13, 13, 6.2, 2.8) + '" fill="#ffffff"/>';
+      s += '<circle cx="13" cy="13" r="9.6" fill="#f59e0b" stroke="#ffffff" stroke-width="2.4"/>' +
+        '<path d="' + starPath(13, 13, 6, 2.7) + '" fill="#ffffff"/>';
     }
     if (osm) {
-      s += '<circle cx="51" cy="13" r="10" fill="#7c3aed" stroke="#ffffff" stroke-width="2.4"/>' +
-        '<path d="M51 8.2 L51 17.8 M46.2 13 L55.8 13" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" fill="none"/>';
+      s += '<circle cx="51" cy="13" r="9.6" fill="#6366f1" stroke="#ffffff" stroke-width="2.4"/>' +
+        '<path d="M51 8.4 L51 17.6 M46.4 13 L55.6 13" stroke="#ffffff" stroke-width="3" stroke-linecap="round" fill="none"/>';
     }
     s += '</svg>';
     return s;
   }
   function getMarkerImage(it, vis, sel) {
     var kind = it.kind;
-    var key = kind + '|' + vis + '|' + (sel ? 1 : 0) + '|' + (it.fav ? 1 : 0) + '|' + (it.osm ? 1 : 0);
+    // 실측(보정)된 신호만 색이 들어가고, 예시값·무신호는 차분한 슬레이트 그레이로 둔다.
+    var muted = !(it.measured || it.anchored || it.tempOnly);
+    var key = kind + '|' + vis + '|' + (sel ? 1 : 0) + '|' + (it.fav ? 1 : 0) + '|' + (it.osm ? 1 : 0) + '|' + (muted ? 1 : 0);
     if (imgCache[key]) return imgCache[key];
-    var disp = sel ? (kind === 'nosig' ? 32 : 40) : (kind === 'nosig' ? 24 : 30);
-    var svg = markerSvg(kind, vis, sel, !!it.fav, !!it.osm);
+    var disp = sel ? (kind === 'nosig' ? 30 : 38) : (kind === 'nosig' ? 22 : 28);
+    var svg = markerSvg(kind, vis, sel, !!it.fav, !!it.osm, muted);
     var uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     var img = new kakao.maps.MarkerImage(uri, new kakao.maps.Size(disp, disp), { offset: new kakao.maps.Point(disp / 2, disp / 2) });
     imgCache[key] = img;
@@ -570,7 +593,9 @@
     fb.classList.toggle('on', !!it.fav);
     fb.setAttribute('aria-pressed', it.fav ? 'true' : 'false');
     fb.setAttribute('aria-label', it.fav ? '즐겨찾기 해제' : '즐겨찾기 추가');
-    fb.textContent = it.fav ? '★' : '☆';
+    fb.innerHTML = it.fav
+      ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.68 5.7 6.2.76-4.58 4.28 1.2 6.14L12 17.04l-5.5 3.04 1.2-6.14L3.12 9.66l6.2-.76z"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.68 5.7 6.2.76-4.58 4.28 1.2 6.14L12 17.04l-5.5 3.04 1.2-6.14L3.12 9.66l6.2-.76z"/></svg>';
 
     var board = $('board');
     if (!it.timer) {
@@ -584,6 +609,7 @@
     }
     renderBadge($('shBadge'), $('shMeta'), it);
     renderOfficial(it);
+    $('sheetFoot').hidden = !it.timer;
     $('soonBadge').hidden = true;
     updateHistCount();
     if (sheetTab === 'history') renderHistory();
@@ -613,7 +639,7 @@
     $('sheet').classList.remove('open');
     $('sheet').setAttribute('aria-hidden', 'true');
     document.body.classList.remove('sheet-open');
-    $('drawerTab').style.top = '';
+    positionDrawerTab();
     $('soonBadge').hidden = true;
   }
 
@@ -701,15 +727,23 @@
   function positionDrawerTab() {
     var tab = $('drawerTab');
     if (!tab) return;
+    var ctrls = $('mapCtrls');
+    var topbarBottom = $('topbar').getBoundingClientRect().bottom;
+    var th = tab.offsetHeight || 70;
+    var top;
     if (sheetOpen) {
+      // 시트가 열리면 지도 버튼은 숨겨지므로 시트 위쪽에 바짝 붙인다
       var sh = $('sheet').offsetHeight;
-      var tb = $('topbar').getBoundingClientRect().bottom;
-      var th = tab.offsetHeight || 92;
-      var top = Math.max(Math.round(tb + 8), Math.round(window.innerHeight - sh - th - 8));
-      tab.style.top = top + 'px';
-    } else if (!drawerOpen) {
-      tab.style.top = '';
+      top = Math.round(window.innerHeight - sh - th - 10);
+      if (top < Math.round(topbarBottom + 10)) top = Math.round(topbarBottom + 10);
+    } else {
+      // 지도 버튼 레일 바로 아래 — 절대 겹치지 않게
+      var tb = ctrls ? ctrls.getBoundingClientRect().bottom : topbarBottom;
+      top = Math.round(tb + 12);
     }
+    var maxTop = Math.round(window.innerHeight - th - 10);
+    if (maxTop > 0 && top > maxTop) top = maxTop;
+    tab.style.top = Math.max(8, top) + 'px';
   }
   function openDrawer() {
     if (!map) return;
@@ -1055,6 +1089,90 @@
     auth.user = u || null;
     auth.nick = u ? nickFromUser(u) : '';
   }
+  /* ── 이메일 인증 링크 복귀 처리 ── */
+  function authParams(str) {
+    var o = {};
+    if (!str) return o;
+    String(str).replace(/^[#?]/, '').split('&').forEach(function (kv) {
+      if (!kv) return;
+      var i = kv.indexOf('=');
+      var k = i < 0 ? kv : kv.slice(0, i);
+      var v = i < 0 ? '' : kv.slice(i + 1);
+      try { k = decodeURIComponent(k.replace(/\+/g, ' ')); } catch (e) {}
+      try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) {}
+      if (k && o[k] == null) o[k] = v;
+    });
+    return o;
+  }
+  function readAuthRedirect() {
+    var hp = authParams(location.hash || '');
+    var qp = authParams(location.search || '');
+    function pick(k) { return hp[k] != null ? hp[k] : (qp[k] != null ? qp[k] : ''); }
+    var err = pick('error'), errCode = pick('error_code'), errDesc = pick('error_description');
+    var type = pick('type');
+    var cred = !!(pick('access_token') || pick('code') || pick('token_hash'));
+    var info = {
+      has: false, ok: false,
+      error: !!(err || errCode || errDesc),
+      errCode: errCode || err, errDesc: errDesc, type: type, hasCred: cred
+    };
+    if (info.error || type || cred) info.has = true;
+    info.ok = !info.error && (!!type || cred);
+    return info;
+  }
+  function clearAuthUrl() {
+    try {
+      var q = location.search || '';
+      var cleaned = q.replace(/([?&])(code|type|token_hash|error|error_code|error_description|access_token|refresh_token)=[^&]*/g, '$1')
+        .replace(/[?&]+$/, '').replace(/[?]&/, '?');
+      var target = location.pathname + (cleaned && cleaned !== '?' ? cleaned : '');
+      // '#'만 남은 주소까지 포함해 깨끗한 주소와 다르면 정리한다
+      if (location.href !== location.origin + target) history.replaceState(null, '', target);
+    } catch (e) {}
+  }
+  function showAuthNotice(kind) {
+    authNoticeShown = true;
+    authRedirect = null;
+    var el = $('authNotice');
+    if (!el) return;
+    clearTimeout(authNoticeTimer);
+    var ok = kind === 'ok';
+    el.classList.remove('ok', 'err', 'show');
+    el.classList.add(ok ? 'ok' : 'err');
+    el.setAttribute('role', ok ? 'status' : 'alert');
+    setText($('anTitle'), ok ? '이메일 인증이 완료되었습니다!' : '인증 링크가 만료되었거나 이미 사용되었어요.');
+    setText($('anBody'), ok ? '이제 로그인된 상태로 신호 초를 바로 맞출 수 있어요.' : '다시 로그인하거나 인증 메일을 재요청해 주세요.');
+    var nk = $('anNick');
+    if (nk) {
+      if (ok && auth.user) { nk.textContent = auth.nick + '님으로 로그인됐어요'; nk.hidden = false; }
+      else nk.hidden = true;
+    }
+    $('anOk').hidden = !ok;
+    $('anLogin').hidden = ok;
+    el.hidden = false;
+    document.body.classList.add('an-open');
+    void el.offsetWidth;
+    el.classList.add('show');
+    if (ok) authNoticeTimer = setTimeout(hideAuthNotice, 7000);
+  }
+  function hideAuthNotice() {
+    clearTimeout(authNoticeTimer);
+    var el = $('authNotice');
+    if (!el) return;
+    el.classList.remove('show');
+    document.body.classList.remove('an-open');
+    setTimeout(function () { if (el && !el.classList.contains('show')) el.hidden = true; }, 240);
+  }
+  function resolveAuthRedirect(hasSession) {
+    if (!authRedirect || !authRedirect.has || authNoticeShown) { authRedirect = null; clearAuthUrl(); return; }
+    if (authRedirect.ok && hasSession) showAuthNotice('ok');
+    else showAuthNotice('err');
+    // supabase-js가 해시를 늦게 지우며 '#'만 남기는 경우까지 정리
+    clearAuthUrl();
+    setTimeout(clearAuthUrl, 150);
+    setTimeout(clearAuthUrl, 700);
+  }
+
   function initCloud() {
     var c = readCloudConfig();
     if (!c) return;
@@ -1079,14 +1197,30 @@
         updateDrawerAuthHint();
         if (sheetOpen && sheetTab === 'history') renderHistory();
       }, 0);
+      if (session && authRedirect && authRedirect.has && !authNoticeShown &&
+          (evt === 'SIGNED_IN' || evt === 'USER_UPDATED' || evt === 'INITIAL_SESSION')) {
+        setTimeout(function () { resolveAuthRedirect(!!session); }, 0);
+      }
     });
     sb.auth.getSession().then(function (res) {
-      if (res && res.data && res.data.session) {
-        applySession(res.data.session);
+      var s = res && res.data && res.data.session;
+      if (s) {
+        applySession(s);
         updateAuthUI();
         updateDrawerAuthHint();
       }
-    }).catch(function () {});
+      if (!authRedirect || !authRedirect.has) return;
+      if (s) {
+        resolveAuthRedirect(true);
+      } else if (authRedirect.error) {
+        setTimeout(function () { resolveAuthRedirect(!!(auth.user && sb)); }, 0);
+      } else {
+        // 해시·코드 세션 파싱이 아직 끝나지 않았을 수 있어 잠깐 기다렸다가 판단한다.
+        setTimeout(function () { resolveAuthRedirect(!!(auth.user && sb)); }, 1200);
+      }
+    }).catch(function () {
+      if (authRedirect && authRedirect.has) setTimeout(function () { resolveAuthRedirect(!!(auth.user && sb)); }, 300);
+    });
   }
   function updateAuthUI() {
     var b = $('authBtn'), nk = $('authNick'), lo = $('authLogout');
@@ -1096,7 +1230,7 @@
     nk.hidden = !logged;
     lo.hidden = !logged;
     if (logged) {
-      nk.textContent = '🌱 ' + auth.nick;
+      nk.textContent = auth.nick;
       nk.title = auth.nick + '님으로 로그인됨 · 다른 사용자에게는 이 닉네임만 보여요';
     }
   }
@@ -1111,7 +1245,7 @@
         : '클라우드 미설정 · 지금은 내 폰에만 임시로 저장돼요.';
     } else if (auth.user) {
       el.classList.add('signed');
-      el.textContent = '🌱 ' + auth.nick + '님으로 로그인됨 · 저장하면 모두에게 실시간으로 공유돼요.';
+      el.textContent = auth.nick + '님으로 로그인됨 · 저장하면 모두에게 실시간으로 공유돼요.';
     } else {
       el.textContent = '로그인하고 맞추면 모두에게 실시간으로 공유돼요. (둘러보기는 로그인 없이도 자유)';
     }
@@ -1559,7 +1693,7 @@
     clearLoginMsg();
     setLoginBusy(true);
     var p = up
-      ? sb.auth.signUp({ email: email, password: pw, options: { data: { nickname: nick }, emailRedirectTo: location.origin + location.pathname } })
+      ? sb.auth.signUp({ email: email, password: pw, options: { data: { nickname: nick }, emailRedirectTo: window.location.origin + window.location.pathname } })
       : sb.auth.signInWithPassword({ email: email, password: pw });
     p.then(function (res) {
       setLoginBusy(false);
@@ -1578,7 +1712,7 @@
         if (fn) setTimeout(fn, 30);
       } else if (up) {
         $('lmPw').value = '';
-        showLoginMsg('ok', '가입 확인 메일을 ' + email + '로 보냈어요. 메일함에서 확인 링크를 누른 뒤 로그인해 주세요.');
+        showLoginMsg('ok', '가입 확인 메일을 ' + email + '로 보냈어요. 지금 보낸 메일의 인증 링크를 누르시면 이 화면으로 돌아와 ‘인증 완료’ 안내가 떠요! 1분 넘게 안 보이면 스팸함도 확인해 주세요.');
       } else {
         showLoginMsg('err', '로그인에 실패했어요. 다시 시도해 주세요.');
       }
@@ -1685,9 +1819,16 @@
   }
 
   /* ─────────── UI 바인딩 ─────────── */
+  function setInfoPop(open) {
+    var pop = $('infoPop'), btn = $('infoBtn');
+    if (!pop || !btn) return;
+    pop.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
   function updateTopVar() {
     var b = $('topbar').getBoundingClientRect().bottom;
     document.documentElement.style.setProperty('--top-h', Math.round(b) + 'px');
+    positionDrawerTab();
   }
 
   function bindUI() {
@@ -1718,19 +1859,40 @@
         var id = next ? (kakao.maps.MapTypeId.SKYVIEW || 'SKYVIEW') : kakao.maps.MapTypeId.ROADMAP;
         map.setMapTypeId(id);
         skyOn = next;
-        setText($('mapTypeBtn'), skyOn ? '스카이뷰' : '일반');
+        $('mapTypeBtn').classList.toggle('sky', skyOn);
         $('mapTypeBtn').setAttribute('aria-pressed', skyOn ? 'true' : 'false');
+        $('mapTypeBtn').setAttribute('aria-label', skyOn ? '일반 지도로 전환' : '스카이뷰로 전환');
+        $('mapTypeBtn').title = skyOn ? '스카이뷰 → 일반 지도' : '일반 지도 → 스카이뷰';
+        toast(skyOn ? '스카이뷰로 전환했어요' : '일반 지도로 전환했어요');
       } catch (e) {
         toast('스카이뷰로 전환하지 못했어요.');
       }
     });
     $('locBtn').addEventListener('click', toggleTracking);
 
+    // 데이터 안내 팝오버
+    $('infoBtn').addEventListener('click', function (e) {
+      e.stopPropagation();
+      setInfoPop($('infoPop').hidden);
+    });
+    $('infoClose').addEventListener('click', function () { setInfoPop(false); });
+    $('infoPop').addEventListener('click', function (e) { e.stopPropagation(); });
+    document.addEventListener('click', function () {
+      if (!$('infoPop').hidden) setInfoPop(false);
+    });
+
+    // 이메일 인증 안내 카드
+    $('anOk').addEventListener('click', hideAuthNotice);
+    $('anClose').addEventListener('click', hideAuthNotice);
+    $('anLogin').addEventListener('click', function () { hideAuthNotice(); openLoginModal({ gate: false }); });
+
     // 시트
     $('shClose').addEventListener('click', closeSheet);
     $('shFav').addEventListener('click', function () { if (selectedId) toggleFav(selectedId); });
     $('shFocus').addEventListener('click', openFocus);
     $('shAdjust').addEventListener('click', openDrawer);
+    $('shGreen').addEventListener('click', function () { quickSync('green'); });
+    $('shRed').addEventListener('click', function () { quickSync('red'); });
     $('shOfficial').addEventListener('click', function (e) {
       var btn = e.target.closest ? e.target.closest('[data-jump]') : null;
       if (!btn) return;
@@ -1790,6 +1952,8 @@
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
       if ($('loginModal') && !$('loginModal').hidden) { closeLoginModal(false); return; }
+      if ($('infoPop') && !$('infoPop').hidden) { setInfoPop(false); return; }
+      if ($('authNotice') && !$('authNotice').hidden) { hideAuthNotice(); return; }
       if (focusOpen) closeFocus();
       else if (drawerOpen) closeDrawer();
       else if (sheetOpen) closeSheet();
@@ -1812,8 +1976,15 @@
 
   /* ─────────── 부팅 ─────────── */
   function boot() {
+    authRedirect = readAuthRedirect();
     bindUI();
     initCloud();
+    if (authRedirect && authRedirect.has && !sb) {
+      // 클라우드 설정이 없는 환경: 주소만 찍히지 않게 정리
+      if (authRedirect.error) showAuthNotice('err');
+      clearAuthUrl();
+      authRedirect = null;
+    }
     updateAuthUI();
     updateDrawerAuthHint();
     updateTopVar();

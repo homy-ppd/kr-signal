@@ -15,12 +15,13 @@
 
 <div id="map" aria-label="에코시티 지도"></div>
 
-<!-- ─────────── 상단 안내 + 로그인 + 필터 칩 ─────────── -->
+<!-- ─────────── 상단 바: 브랜드 · 정보 · 로그인 + 필터 칩 ─────────── -->
 <header id="topbar" class="topbar">
-  <div class="topbar-row">
-    <div class="notice-pill" role="note" title="전북 공식 2021 + OSM 보완 · 신호 초 예시값">
-      <span class="np-dot" aria-hidden="true"></span>
-      <span class="np-text">전북 공식 2021 + OSM 보완 · 신호 초 예시값</span>
+  <div class="topbar-bar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="brand-name">에코시티 신호</span>
+      <button type="button" id="infoBtn" class="info-btn" aria-label="데이터·출처 안내" aria-haspopup="dialog" aria-expanded="false" aria-controls="infoPop">i</button>
     </div>
     <div class="auth-area" id="authArea">
       <button type="button" id="authBtn" class="auth-pill" aria-haspopup="dialog" aria-controls="loginModal">로그인</button>
@@ -28,30 +29,65 @@
       <button type="button" id="authLogout" class="auth-pill auth-logout" hidden>로그아웃</button>
     </div>
   </div>
-  <nav class="chips" id="chips" aria-label="지도 표시 필터">
-    <button type="button" class="chip on" data-f="ped" aria-pressed="true" id="chipPed"><i class="sw sw-ped" aria-hidden="true"></i>보행신호 (<span id="cntPed">167</span>)</button>
-    <button type="button" class="chip on" data-f="sig" aria-pressed="true" id="chipSig"><i class="sw sw-sig" aria-hidden="true"></i>신호등 그룹 (<span id="cntSig">66</span>)</button>
-    <button type="button" class="chip on" data-f="osm" aria-pressed="true" id="chipOsm"><i class="sw sw-osm" aria-hidden="true"></i>신설 보완 (OSM <span id="cntOsm">10</span>)</button>
-    <button type="button" class="chip" data-f="nosig" aria-pressed="false" id="chipNosig"><i class="sw sw-nosig" aria-hidden="true"></i>무신호 횡단 (<span id="cntNosig">389</span>)</button>
-    <button type="button" class="chip act" id="chipNear" aria-label="가까운 곳 찾기"><i class="ic" aria-hidden="true">◎</i>가까운 곳</button>
-    <button type="button" class="chip act" id="chipFav" aria-pressed="false" aria-label="즐겨찾기만 보기"><i class="ic star" aria-hidden="true">★</i>즐겨찾기<span id="favCnt"></span></button>
-  </nav>
+  <div class="chips-wrap">
+    <nav class="chips" id="chips" aria-label="지도 표시 필터">
+      <button type="button" class="chip on" data-f="ped" aria-pressed="true" id="chipPed"><i class="sw sw-ped" aria-hidden="true"></i>보행신호 (<span id="cntPed">167</span>)</button>
+      <button type="button" class="chip on" data-f="sig" aria-pressed="true" id="chipSig"><i class="sw sw-sig" aria-hidden="true"></i>신호등 그룹 (<span id="cntSig">66</span>)</button>
+      <button type="button" class="chip on" data-f="osm" aria-pressed="true" id="chipOsm"><i class="sw sw-osm" aria-hidden="true"></i>신설 보완 (OSM <span id="cntOsm">10</span>)</button>
+      <button type="button" class="chip" data-f="nosig" aria-pressed="false" id="chipNosig"><i class="sw sw-nosig" aria-hidden="true"></i>무신호 횡단 (<span id="cntNosig">389</span>)</button>
+      <span class="chip-sep" aria-hidden="true"></span>
+      <button type="button" class="chip act" id="chipFav" aria-pressed="false" aria-label="즐겨찾기만 보기">
+        <svg class="ic star" viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M12 2.8l2.78 5.9 6.42.78-4.74 4.42 1.24 6.34L12 17.1l-5.7 3.14 1.24-6.34L2.8 9.48l6.42-.78z"/></svg>즐겨찾기<span id="favCnt"></span>
+      </button>
+    </nav>
+  </div>
 </header>
 
-<!-- ─────────── 지도 조작 버튼 ─────────── -->
-<div id="mapCtrls" class="map-ctrls" role="group" aria-label="지도 조작">
-  <div class="mc-group">
-    <button type="button" id="zoomIn" class="mc-btn" aria-label="확대" title="확대">＋</button>
-    <button type="button" id="zoomOut" class="mc-btn" aria-label="축소" title="축소">－</button>
+<!-- ─────────── 데이터·출처 안내 팝오버 ─────────── -->
+<div id="infoPop" class="info-pop" role="dialog" aria-modal="false" aria-labelledby="ipTitle" hidden>
+  <div class="ip-head">
+    <b id="ipTitle">에코시티 신호</b>
+    <button type="button" id="infoClose" class="icon-btn sm" aria-label="안내 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
-  <button type="button" id="mapTypeBtn" class="mc-btn mc-wide" aria-pressed="false" aria-label="일반 지도와 스카이뷰 전환" title="일반 ↔ 스카이뷰">일반</button>
-  <button type="button" id="locBtn" class="mc-btn mc-wide" aria-pressed="false" aria-label="내 위치 따라가기" title="내 위치">내 위치</button>
+  <ul class="ip-list">
+    <li><i class="ip-dot amber" aria-hidden="true"></i><span>전북 공식 2021 + OSM 보완</span></li>
+    <li><i class="ip-dot slate" aria-hidden="true"></i><span>실시간 API 미연동 · 신호 초는 실측 전 예시값</span></li>
+    <li><i class="ip-dot green" aria-hidden="true"></i><span>현장 실측으로 보정하면 이웃과 실시간 공유</span></li>
+  </ul>
+  <p class="ip-note">예시 주기는 초록 30초 · 빨강 75초예요. 지도에서 마커를 눌러 실측하면 <b>실측 완료</b>로 바뀌고 마커에 색이 들어옵니다.</p>
+  <p class="ip-attrib">데이터: 전북특별자치도 횡단보도·신호등 현황(2021-09-30 · 2021-10-30, 공공저작물 출처표시·상업적 이용금지) · OSM 보완 © OpenStreetMap contributors · 지도 © Kakao</p>
 </div>
 
-<!-- ─────────── 오른쪽 가장자리: 신호 조정 탭 + 드로어 ─────────── -->
+<!-- ─────────── 지도 조작 레일 ─────────── -->
+<div id="mapCtrls" class="map-ctrls" role="group" aria-label="지도 조작">
+  <div class="mc-group">
+    <button type="button" id="zoomIn" class="mc-btn" aria-label="확대" title="확대">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
+    </button>
+    <button type="button" id="zoomOut" class="mc-btn" aria-label="축소" title="축소">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5.5 12h13"/></svg>
+    </button>
+  </div>
+  <button type="button" id="mapTypeBtn" class="mc-btn mc-rail" aria-pressed="false" aria-label="스카이뷰로 전환" title="일반 지도 ↔ 스카이뷰">
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.6 3.6 8 12 12.4 20.4 8 12 3.6Z"/><path d="M3.6 12.1 12 16.5l8.4-4.4"/><path d="M3.6 16.1 12 20.5l8.4-4.4"/></svg>
+  </button>
+</div>
+
+<!-- ─────────── 하단 엄지 영역: 가까운 곳 · 내 위치 ─────────── -->
+<div id="fabs" class="fabs" role="group" aria-label="빠른 이동">
+  <button type="button" id="chipNear" class="fab fab-pill" aria-label="가까운 곳 찾기">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="5.6"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><path d="M12 2.6v3M12 18.4v3M2.6 12h3M18.4 12h3"/></svg>
+    <span>가까운 곳</span>
+  </button>
+  <button type="button" id="locBtn" class="fab fab-round" aria-pressed="false" aria-label="내 위치 따라가기" title="내 위치">
+    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="5.8"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><path d="M12 2.6v3.2M12 18.2v3.2M2.6 12h3.2M18.2 12h3.2"/></svg>
+  </button>
+</div>
+
+<!-- ─────────── 오른쪽 가장자리: 신호 조정 핸들 + 드로어 ─────────── -->
 <button type="button" id="drawerTab" class="drawer-tab" aria-controls="drawer" aria-expanded="false" aria-label="신호 조정 열기">
-  <span class="dt-ico" aria-hidden="true">⚙</span>
-  <span class="dt-txt">신호 조정</span>
+  <svg class="dt-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9.2" cy="7" r="2.2" fill="#fff"/><circle cx="15" cy="12" r="2.2" fill="#fff"/><circle cx="11" cy="17" r="2.2" fill="#fff"/></svg>
+  <span class="dt-txt">조정</span>
 </button>
 <div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
 <aside id="drawer" class="drawer" role="dialog" aria-modal="false" aria-label="신호 조정" aria-hidden="true">
@@ -60,7 +96,7 @@
       <b>신호 조정</b>
       <span id="drTarget">선택한 신호 없음</span>
     </div>
-    <button type="button" id="drClose" class="icon-btn" aria-label="신호 조정 닫기">✕</button>
+    <button type="button" id="drClose" class="icon-btn" aria-label="신호 조정 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </header>
   <div class="dr-body">
     <div id="drEmpty" class="dr-empty">
@@ -148,8 +184,8 @@
     </div>
     <div class="sh-actions">
       <button type="button" id="shFocus" class="btn-focus">크게 보기</button>
-      <button type="button" id="shFav" class="icon-btn star" aria-label="즐겨찾기 추가" aria-pressed="false">☆</button>
-      <button type="button" id="shClose" class="icon-btn" aria-label="패널 닫기">✕</button>
+      <button type="button" id="shFav" class="icon-btn star" aria-label="즐겨찾기 추가" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.68 5.7 6.2.76-4.58 4.28 1.2 6.14L12 17.04l-5.5 3.04 1.2-6.14L3.12 9.66l6.2-.76z"/></svg></button>
+      <button type="button" id="shClose" class="icon-btn" aria-label="패널 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
   </header>
 
@@ -170,10 +206,10 @@
         </div>
         <div class="sb-right" id="shDiagram" aria-hidden="true">
           <svg class="diag" viewBox="0 0 148 108" role="img" aria-label="미니 횡단보도 신호 그림">
-            <rect x="0" y="0" width="148" height="34" rx="9" fill="#e8eef5"/>
-            <rect x="0" y="74" width="148" height="34" rx="9" fill="#e8eef5"/>
-            <rect x="0" y="34" width="148" height="40" fill="#3a4352"/>
-            <line x1="0" y1="54" x2="148" y2="54" stroke="#f8fafc" stroke-width="2" stroke-dasharray="11 10" opacity=".45"/>
+            <rect x="0" y="0" width="148" height="34" rx="9" fill="#e2e8f0"/>
+            <rect x="0" y="74" width="148" height="34" rx="9" fill="#e2e8f0"/>
+            <rect x="0" y="34" width="148" height="40" fill="#334155"/>
+            <line x1="0" y1="54" x2="148" y2="54" stroke="#f8fafc" stroke-width="2" stroke-dasharray="11 10" opacity=".4"/>
             <g fill="#ffffff">
               <rect x="48" y="36.6" width="7" height="34.8" rx="1.6"/>
               <rect x="59" y="36.6" width="7" height="34.8" rx="1.6"/>
@@ -183,8 +219,8 @@
               <rect x="103" y="36.6" width="7" height="34.8" rx="1.6"/>
             </g>
             <g>
-              <rect x="9" y="7" width="21" height="54" rx="8" fill="#1f2937"/>
-              <rect x="16.5" y="61" width="6" height="16" fill="#1f2937"/>
+              <rect x="9" y="7" width="21" height="54" rx="8" fill="#0f172a"/>
+              <rect x="16.5" y="61" width="6" height="16" fill="#0f172a"/>
               <circle class="lamp lamp-r" cx="19.5" cy="19.5" r="5.2"/>
               <circle class="lamp lamp-y" cx="19.5" cy="34" r="5.2"/>
               <circle class="lamp lamp-g" cx="19.5" cy="48.5" r="5.2"/>
@@ -215,12 +251,23 @@
       <p class="hist-note" id="histNote"></p>
     </div>
   </div>
+
+  <footer class="sheet-foot" id="sheetFoot">
+    <button type="button" id="shGreen" class="sf-btn green">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13" cy="5" r="2.1" fill="currentColor" stroke="none"/><path d="M12.6 9 11.6 13.8l2.6 2.6V21M11.6 13.8l-2.7 3.4L8 21M12.4 10.4l3 2.4M12 10l-3 2"/></svg>
+      지금 초록 시작
+    </button>
+    <button type="button" id="shRed" class="sf-btn red">
+      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5.2" r="2.1" fill="currentColor" stroke="none"/><path d="M12 9.2v5.4M12 14.6 9.2 21M12 14.6 14.8 21M12 10.4l-3.2 2.4M12 10.4l3.2 2.4"/></svg>
+      지금 빨강 시작
+    </button>
+  </footer>
 </section>
 
 <!-- ─────────── 크게 보기 집중 카드 ─────────── -->
 <div id="focus" class="focus" role="dialog" aria-modal="true" aria-labelledby="fcTitle" hidden>
   <div class="focus-card" id="focusCard" data-stage="green">
-    <button type="button" id="fcClose" class="fc-close" aria-label="크게 보기 닫기">✕</button>
+    <button type="button" id="fcClose" class="fc-close" aria-label="크게 보기 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <div class="fc-kind" id="fcKind">보행신호 횡단보도</div>
     <h2 class="fc-title" id="fcTitle">과학로</h2>
     <div class="fc-stage"><span class="fc-dot" aria-hidden="true"></span><span id="fcStageTxt">지금 초록</span></div>
@@ -236,9 +283,9 @@
 <div id="loginModal" class="lm" role="dialog" aria-modal="true" aria-labelledby="lmTitle" hidden>
   <div class="lm-backdrop" id="lmBackdrop"></div>
   <div class="lm-card" role="document">
-    <button type="button" id="lmClose" class="lm-close" aria-label="로그인 창 닫기">✕</button>
+    <button type="button" id="lmClose" class="lm-close" aria-label="로그인 창 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <div class="lm-head">
-      <div class="lm-logo" aria-hidden="true">🚦</div>
+      <div class="lm-logo" aria-hidden="true"><span class="brand-mark lg"><i></i><i></i><i></i></span></div>
       <h2 id="lmTitle">로그인</h2>
       <p id="lmSub">로그인하면 실측한 신호 시간이 모두에게 실시간으로 공유돼요.</p>
     </div>
@@ -278,8 +325,27 @@
     <div class="lm-sep" id="lmSep"><span>또는</span></div>
     <button type="button" id="lmTemp" class="lm-temp" hidden>내 폰에만 임시로 테스트</button>
 
-    <p class="lm-privacy">🔒 이메일은 로그인에만 쓰이고 <b>다른 사용자에게 절대 보이지 않아요.</b> 다른 사용자에게는 고른 <b>닉네임</b>만 보여요. 비밀번호는 우리 서버에 저장되지 않고 Supabase 인증으로만 처리됩니다.</p>
+    <p class="lm-privacy">이메일은 로그인에만 쓰이고 <b>다른 사용자에게 절대 보이지 않아요.</b> 다른 사용자에게는 고른 <b>닉네임</b>만 보여요. 비밀번호는 우리 서버에 저장되지 않고 Supabase 인증으로만 처리됩니다.</p>
   </div>
+</div>
+
+<!-- ─────────── 이메일 인증 완료 / 만료 안내 카드 ─────────── -->
+<div id="authNotice" class="an" role="status" aria-live="polite" hidden>
+  <span class="an-ico" aria-hidden="true">
+    <svg class="ok" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 9.5 17 19 7.5"/></svg>
+    <svg class="err" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 6.5v7"/><circle cx="12" cy="17.4" r="1.1" fill="currentColor" stroke="none"/></svg>
+  </span>
+  <div class="an-txt">
+    <b id="anTitle">이메일 인증이 완료되었습니다!</b>
+    <p id="anBody">이제 로그인된 상태로 신호 초를 바로 맞출 수 있어요.</p>
+    <span id="anNick" class="an-nick" hidden></span>
+  </div>
+  <div class="an-actions">
+    <button type="button" id="anLogin" class="an-btn" hidden>로그인</button>
+    <button type="button" id="anOk" class="an-btn primary">확인</button>
+  </div>
+  <button type="button" id="anClose" class="an-x" aria-label="인증 안내 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <span class="an-bar" aria-hidden="true"></span>
 </div>
 
 <!-- ─────────── 토스트 · 로딩 · 오류 ─────────── -->
@@ -290,7 +356,9 @@
 </div>
 
 <div id="mapError" class="map-error" role="alert" hidden>
-  <div class="me-ico" aria-hidden="true">🗺️</div>
+  <div class="me-ico" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#64748b" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.5 3.5 6.5v13L9 17.5l6 2 5.5-2v-13l-5.5 2-6-2Z"/><path d="M9 4.5v13M15 7.5v12"/></svg>
+  </div>
   <p id="mapErrorMsg">지도를 불러오지 못했어요.</p>
   <button type="button" id="mapErrorRetry" class="btn-retry">새로고침</button>
 </div>
