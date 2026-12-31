@@ -114,7 +114,7 @@
   var focusCode = null;             // 검색·칩으로 고른 지역(드래그 전까지 그 지역만)
   var markers = {};                 // active id -> marker (호환용)
   var imgCache = {};
-  var filt = { ped: true, sig: true, live: true, nosig: false };
+  var filt = { ped: true, sig: true, live: false, nosig: false };   // 실시간 연동은 기본 미선택(실제 연동 전이므로)
   var favOnly = false;
   var favs = {};
   var profile = { nick: '', named: false };
@@ -249,7 +249,7 @@
       if (isDemo) ttl = ttl.replace(/\s*실시간\s*신호\s*\(데모\)\s*$/, ' 연동 예시 신호');
       items.push({
         id: l.id, type: 'sg', layer: 'live', locked: true, timer: true, demo: isDemo,
-        title: ttl, road: l.road || '', jibun: isDemo ? '시뮬레이션 테스트 예시 · 실제 API 아님' : '공식 실시간 API 연동 지점',
+        title: ttl, road: l.road || '', jibun: isDemo ? '시뮬레이션 예시 지점' : '공식 실시간 API 연동 지점',
         lat: l.lat, lon: l.lon, flags: 1 | 64, veh: 1, ped: 1, other: 0, time: '',
         lockSource: l.source || '공식 실시간 API', lockGreen: l.green || 28, lockWarn: l.warn || 6, lockRed: l.red || 62,
         apiLastAt: Date.now() - LOCK_DEMO_FRESH_MS, apiStale: false,
@@ -641,6 +641,7 @@
   }
   function getMapUsableRect() {
     var W = window.innerWidth || 390, H = window.innerHeight || 844;
+    if (isDesktopPanel()) return { left: 380 + 14, top: 14, right: Math.max(380 + 154, W - 70), bottom: Math.max(134, H - 14), W: W, H: H };
     var top = 8;
     try { var tb = $('topbar'); if (tb) top = tb.getBoundingClientRect().bottom; } catch (e) {}
     top += 10;
@@ -840,14 +841,7 @@
       chips[i].classList.toggle('on', on);
       chips[i].setAttribute('aria-pressed', on ? 'true' : 'false');
     }
-    var fb = $('favBtn');
     var n = Object.keys(favs).length;
-    if (fb) {
-      fb.setAttribute('aria-pressed', favOnly ? 'true' : 'false');
-      fb.setAttribute('aria-label', favOnly ? '즐겨찾기만 보기 해제' : '즐겨찾기만 보기');
-    }
-    var badge = $('favBadge');
-    if (badge) { badge.hidden = !n; setText(badge, n > 99 ? '99+' : String(n)); }
     var savedN = $('btabSavedN');
     if (savedN) { savedN.hidden = !n; setText(savedN, n > 99 ? '99+' : String(n)); }
   }
@@ -861,6 +855,27 @@
     }
   }
   function setText(el, txt) { if (el && el._t !== txt) { el._t = txt; el.textContent = txt; } }
+
+  function isDesktopPanel() {
+    try { return !!(window.matchMedia && window.matchMedia('(min-width: 900px)').matches); } catch (e) { return false; }
+  }
+  /* 바텀 시트 하단 페이드: 지금 보고 있는 스크롤 영역 아래에 더 있을 때만 표시 */
+  var fadeTimer = 0;
+  function activeScrollEl() {
+    if (sheetMode === 'detail') return $('sheetBody');
+    if (sheetMode === 'saved') return $('savedList');
+    return homeSeg === 'near' ? $('paneNear') : $('paneNation');
+  }
+  function updateScrollFade() {
+    if (fadeTimer) return;
+    fadeTimer = setTimeout(function () {
+      fadeTimer = 0;
+      var el = activeScrollEl();
+      var more = false;
+      if (el && !isDesktopPanel()) more = (el.scrollHeight - el.scrollTop - el.clientHeight) > 6;
+      if (document.body.classList.contains('more-below') !== more) document.body.classList.toggle('more-below', more);
+    }, 30);
+  }
 
   /* ─────────── 검색 ─────────── */
   var searchEntries = [], searchResults = [], searchIdx = -1, searchOpen = false;
@@ -1002,6 +1017,9 @@
     opts = opts || {};
     clearSelectionForNav();
     focusCode = code;
+    // 실시간 연동 칩은 실제 표시 상태와 항상 일치시킨다: 예시 지역에서는 켜짐, 다른 지역에서는 꺼짐
+    var wantLive = !!r.lockedDemo;
+    if (filt.live !== wantLive) { filt.live = wantLive; syncChipUI(); }
     liveBannerHidden = false;
     closeTransient('search');
     if ($('searchInput')) { $('searchInput').value = regionCleanLabel(r); updateSearchClear(); }
@@ -1017,6 +1035,7 @@
     opts = opts || {};
     clearSelectionForNav();
     focusCode = null;
+    if (filt.live) { filt.live = false; syncChipUI(); }
     try {
       map.setLevel(KOREA_LEVEL);
       map.setCenter(new kakao.maps.LatLng(KOREA_CENTER.lat, KOREA_CENTER.lon));
@@ -1027,11 +1046,10 @@
     updateLiveBanner();
   }
   function renderRegionChips() {
-    var wrap = $('regionQuick'), wrapEnd = $('regionQuickEnd');
+    var wrap = $('regionQuick');
     if (!wrap) return;
     clearNode(wrap);
-    if (wrapEnd) clearNode(wrapEnd);
-    var mk = function (r, target) {
+    var mk = function (r) {
       if (!r) return;
       var b = ce('button', 'rchip' + (r.legacy ? ' eco' : '') + (r.locked ? ' demo' : ''));
       b.type = 'button';
@@ -1039,7 +1057,7 @@
       b.setAttribute('aria-pressed', 'false');
       b.appendChild(ce('span', '', r.legacy ? '에코시티' : regionCleanLabel(r)));
       b.addEventListener('click', function () { flyToRegion(r.code); });
-      (target || wrap).appendChild(b);
+      wrap.appendChild(b);
     };
     var allBtn = ce('button', 'rchip all');
     allBtn.type = 'button';
@@ -1047,10 +1065,11 @@
     allBtn.setAttribute('aria-pressed', 'false');
     allBtn.appendChild(ce('span', '', '전국'));
     allBtn.addEventListener('click', function () { flyToKorea(); });
-    mk(REGION_BY_CODE['eco'], wrap);
-    (wrapEnd || wrap).appendChild(allBtn);
-    ['11590', '30200', '31140', '52130'].forEach(function (c) { mk(REGION_BY_CODE[c], wrapEnd || wrap); });
+    wrap.appendChild(allBtn);
+    mk(REGION_BY_CODE['eco']);
+    ['11590', '30200', '31140', '52130'].forEach(function (c) { mk(REGION_BY_CODE[c]); });
     syncRegionChipUI();
+    updateTopVar();
   }
 
   /* ─────────── 지도 초기화 · 회전 ─────────── */
@@ -1299,7 +1318,7 @@
   function sheetHeightFor(snap) {
     var H = window.innerHeight || 844;
     var minH = 206;
-    var midH = Math.max(330, Math.min(Math.round(H * 0.47), 460));
+    var midH = Math.max(330, Math.min(Math.round(H * 0.5), 460));
     var fullH = Math.round(H * 0.86);
     if (snap === 'full') return fullH;
     if (snap === 'mid') return midH;
@@ -1313,12 +1332,20 @@
     sheetSnap = snap;
     var h = sheetHeightFor(snap);
     sheetEl.style.setProperty('--sheet-h', h + 'px');
-    document.documentElement.style.setProperty('--sheet-h', h + 'px');
-    document.body.classList.toggle('sheet-full', !!sheetOpen && snap === 'full');
-    document.body.classList.toggle('sheet-min', !!sheetOpen && snap === 'min');
+    if (isDesktopPanel()) {
+      // 데스크톱은 좌측 고정 패널 레이아웃이라 지도 위 요소를 시트 높이로 밀지 않는다
+      document.documentElement.style.setProperty('--sheet-h', '0px');
+      document.body.classList.remove('sheet-full');
+      document.body.classList.remove('sheet-min');
+    } else {
+      document.documentElement.style.setProperty('--sheet-h', h + 'px');
+      document.body.classList.toggle('sheet-full', !!sheetOpen && snap === 'full');
+      document.body.classList.toggle('sheet-min', !!sheetOpen && snap === 'min');
+    }
     if (viewMode === 'overview') scheduleViewport(80);
     else updateSignalHud();
     setTimeout(function () { if (viewMode === 'overview') scheduleViewport(0); }, 330);
+    updateScrollFade();
   }
   function setSheetSnap(s) { applySheetSnap(s); }
   function setActiveTab(tab) {
@@ -1531,7 +1558,7 @@
       var b = ce('b', '', it.demo ? '연동 예시 신호 · 수정 잠금' : '실시간 연동 신호 · 수정 잠금');
       $('wzLock').appendChild(b);
       $('wzLock').appendChild(document.createTextNode(it.demo
-        ? '실제 실시간 API 연동은 아직 준비 중이에요. 이 지점은 잠금·표시 방식을 미리 보여 드리는 테스트 예시이며 숫자는 실제 신호가 아닌 시뮬레이션 값이에요. 로그인해도 시간을 맞출 수 없어요.'
+        ? '실시간 API 연동은 준비 중이에요. 이 지점은 잠금·표시 방식을 미리 보여 드리는 예시이며 숫자는 실제 신호가 아닌 시뮬레이션 값이에요. 로그인해도 시간을 맞출 수 없어요.'
         : '공식 실시간 API(' + (it.lockSource || '행안부 15157604') + ')와 연동된 신호라 로그인해도 시간을 맞출 수 없어요. 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 배지가 「실시간 연동」에서 「연동 지연」으로 바뀝니다.'));
     }
     // 탭 가능 여부 (무신호 횡단은 보정 대상 아님)
@@ -1548,8 +1575,8 @@
     clearNode(n);
     n.className = 'lock-note' + (it.demo ? '' : ' live-note');
     if (it.demo) {
-      n.appendChild(ce('b', '🔒 연동 예시 신호 — 테스트 · 로그인해도 수정 불가'));
-      n.appendChild(document.createTextNode('실제 실시간 API 연동은 아직 준비 중이에요. 이 지점은 잠금·표시 방식을 미리 보여 드리는 시뮬레이션 테스트 예시이며, 숫자는 실제 신호 값이 아니에요. (' + (it.lockSource || '시뮬레이션') + ')'));
+      n.appendChild(ce('b', '🔒 연동 예시 신호 · 로그인해도 수정 불가'));
+      n.appendChild(document.createTextNode('실시간 API 연동은 준비 중이에요. 이 지점은 잠금·표시 방식을 미리 보여 드리는 예시이며, 숫자는 실제 신호 값이 아닌 시뮬레이션 값이에요.'));
     } else {
       n.appendChild(ce('b', '🔒 실시간 API 연동 신호 — 로그인해도 수정 불가'));
       n.appendChild(document.createTextNode('출처: ' + (it.lockSource || '공식 실시간 API') + '. 값은 API가 자동으로 갱신하며, 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 없으면 「연동 지연」 상태로 표시돼요.'));
@@ -1558,7 +1585,7 @@
   function updateSourceLine(it) {
     var st = itemState(it);
     var r = REGION_BY_CODE[it.region];
-    var src = st === 'demo' ? '테스트 시뮬레이션 값(실제 API 아님)' : (st === 'live' ? '실시간 API 값(자동 갱신)' : st === 'stale' ? '실시간 API 응답 지연(마지막 수신 값)' : '공공데이터 기준');
+    var src = st === 'demo' ? '테스트 시뮬레이션 값' : (st === 'live' ? '실시간 API 값(자동 갱신)' : st === 'stale' ? '실시간 API 응답 지연(마지막 수신 값)' : '공공데이터 기준');
     var line = '현재 값 출처: ' + stateLabel(st) + (st === 'live' || st === 'stale' ? '' : ' · ' + src);
     if (r && r.baseDate && !it.locked) line += ' · 기준일 ' + r.baseDate;
     setText($('shSourceLine'), line);
@@ -1591,7 +1618,7 @@
       grid.appendChild(offCell('연동 출처', it.lockSource || '공식 실시간 API', true));
       grid.appendChild(offCell('위치', regionLabelOf(it), true));
       grid.appendChild(offCell('수정 권한', '없음 · 잠금(읽기 전용)'));
-      grid.appendChild(offCell('상태 규칙', it.demo ? '테스트 예시 · 실제 API 아님' : Math.round(LOCK_STALE_MS / 1000) + '초 초과 시 연동 지연'));
+      grid.appendChild(offCell('상태 규칙', it.demo ? '테스트 예시(시뮬레이션)' : Math.round(LOCK_STALE_MS / 1000) + '초 초과 시 연동 지연'));
     } else if (it.type === 'cw') {
       grid.appendChild(offCell('위치', it.jibun || it.title || '-', true));
       grid.appendChild(offCell('관리기관', REGION_BY_CODE[it.region] ? (REGION_BY_CODE[it.region].sido + ' ' + REGION_BY_CODE[it.region].sigungu) : '-'));
@@ -1671,7 +1698,7 @@
     var badgeCls, badgeLabel, meta;
     if (it.locked) {
       if (it.demo) {
-        badgeCls = 'demo'; badgeLabel = '연동 예시 · 실제 API 아님';
+        badgeCls = 'demo'; badgeLabel = '연동 예시';
         meta = '테스트 시뮬레이션 값 · 로그인해도 수정 불가';
       } else if (itemState(it) === 'stale') {
         badgeCls = 'stale'; badgeLabel = '연동 지연';
@@ -2049,12 +2076,17 @@
         ava.classList.add('has-nick');
       } else {
         ava.classList.remove('has-nick');
-        ava.innerHTML = '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20.2c.8-3.4 3.6-5.4 7.2-5.4s6.4 2 7.2 5.4"/></svg>';
+        ava.innerHTML = has
+          ? '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20.2c.8-3.4 3.6-5.4 7.2-5.4s6.4 2 7.2 5.4"/></svg>'
+          : '<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 4.5h4A1.5 1.5 0 0 1 19 6v12a1.5 1.5 0 0 1-1.5 1.5h-4"/><path d="M4.8 12h10.4M11.4 8l4 4-4 4"/></svg>';
       }
     }
-    if (lab) lab.textContent = 'MY';
+    if (lab) lab.textContent = has ? 'MY' : '로그인';
     var myTab = $('btabMy');
-    if (myTab) myTab.setAttribute('aria-label', has ? '내 정보 · ' + nick : 'MY · 로그인 또는 프로필');
+    if (myTab) {
+      myTab.setAttribute('data-auth', has ? 'in' : 'out');
+      myTab.setAttribute('aria-label', has ? '내 정보 · ' + nick : '로그인 · 로그인 또는 회원가입');
+    }
     syncChipUI();
   }
   function syncModalClass() {
@@ -2087,7 +2119,7 @@
     setText($('pmAvatar'), nick.slice(0, 1));
     var modeEl = $('pmMode');
     modeEl.className = 'pm-mode' + (cloudUser ? ' cloud' : '');
-    modeEl.textContent = cloudUser ? 'Supabase 로그인됨 · 이메일 비공개' : '로컬 미리보기(내 폰 저장)';
+    modeEl.textContent = cloudUser ? '로그인됨 · 이메일 비공개' : '로컬 미리보기(내 폰 저장)';
     var nickInput = $('pmNick');
     if (document.activeElement !== nickInput) nickInput.value = cloudUser ? (auth.nick || '') : (profile.nick || '');
     var st = collectStats();
@@ -2449,7 +2481,7 @@
     var b = $('liveBanner');
     if (!b) return;
     var it = selectedId ? itemById[selectedId] : null;
-    var inDemo = focusCode === '31140' || !!(it && it.demo);
+    var inDemo = !!(it && it.demo) || (!!filt.live && focusCode === '31140');
     b.hidden = !(inDemo && !liveBannerHidden);
   }
   function openLiveDemo() {
@@ -2459,6 +2491,7 @@
     syncChipUI();
     flyToRegion('31140', { silent: true, keepSeg: true });
     updateLiveBanner();
+    toast('실시간 연동 준비 중 · 울산 예시로 이동했어요');
     getShard('31140').then(function () { scheduleViewport(80); }).catch(function () {});
     var tries = 0;
     (function waitDemo() {
@@ -2898,7 +2931,7 @@
     msg.hidden = true;
     var card = ce('div', 'ticket-card');
     card.appendChild(ce('b', '', no));
-    card.appendChild(document.createTextNode('\n유형: ' + type + ' · 대상: ' + (t.signalId || '선택 없음') + (t.region ? ' (' + t.region + ')' : '') + '\n' + desc + '\n로컬 접수 완료 — Supabase support_tickets 연결 시 자동 전송됩니다.'));
+    card.appendChild(document.createTextNode('\n유형: ' + type + ' · 대상: ' + (t.signalId || '선택 없음') + (t.region ? ' (' + t.region + ')' : '') + '\n' + desc + '\n접수 완료 — 운영 서버 연결 시 자동 전송됩니다.'));
     var m = assistMsg('bot', '문의가 접수됐어요. 접수 번호를 꼭 보관해 주세요.', { src: currentSourceText() });
     m.appendChild(card);
     addActivity('오류·수정 문의 접수 ' + no + ' (' + type + ')');
@@ -3273,6 +3306,7 @@
     }
     updateSignalHudTick();
     updateAssistCtxTick(now);
+    updateScrollFade();
   }
   var lastCtxTick = 0;
   function updateAssistCtxTick(now) {
@@ -3433,25 +3467,28 @@
       var f = chip.getAttribute('data-f');
       if (f === 'live') {
         var inDemoView = focusCode === '31140' && viewMode === 'shards';
-        if (!inDemoView) { openLiveDemo(); return; }
-        filt.live = !filt.live;
+        if (!filt.live) {
+          // 켜기: 실제 연동 데이터가 있는 곳(현재 울산 남구 예시 1곳)이 없으면 그곳으로 안내
+          if (!inDemoView) { openLiveDemo(); return; }
+          filt.live = true;
+          syncChipUI();
+          rebuildActiveMarkers();
+          updateNearbyList(); updateSignalHud();
+          return;
+        }
+        // 끄기: 실시간 연동 지점을 지도에서 숨긴다
+        filt.live = false;
         syncChipUI();
         rebuildActiveMarkers();
-        if (!filt.live && selectedId && itemById[selectedId] && itemById[selectedId].locked) backToHomeSheet('mid');
+        if (selectedId && itemById[selectedId] && itemById[selectedId].locked) backToHomeSheet('mid');
         updateNearbyList(); updateSignalHud();
+        toast('실시간 연동 표시를 껐어요');
         return;
       }
       filt[f] = !filt[f];
       syncChipUI();
       rebuildActiveMarkers();
       updateNearbyList(); updateSignalHud();
-    });
-    $('favBtn').addEventListener('click', function () {
-      favOnly = !favOnly;
-      syncChipUI();
-      rebuildActiveMarkers();
-      updateNearbyList();
-      if (favOnly && !Object.keys(favs).length) toast('아직 즐겨찾기한 신호가 없어요');
     });
 
     // 지도 조작
@@ -3538,6 +3575,9 @@
       updateNearbyList();
     });
     $('savedBack').addEventListener('click', function () { setSheetMode('home'); applySheetSnap('mid'); setActiveTab('map'); });
+    ['sheetBody', 'savedList', 'paneNear', 'paneNation'].forEach(function (id) {
+      var el = $(id); if (el) el.addEventListener('scroll', updateScrollFade, { passive: true });
+    });
     $('assistQuick').addEventListener('click', function (e) {
       var b = e.target.closest ? e.target.closest('button[data-q]') : null;
       if (!b) return;
@@ -3667,6 +3707,9 @@
       .catch(function () {
         showAppError('데이터를 불러오지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.');
       });
+    if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
+      document.fonts.ready.then(function () { updateTopVar(); });
+    }
     $('appErrorRetry').addEventListener('click', function () { location.reload(); });
     $('sheetGrip').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -3701,6 +3744,9 @@
         hudVisible: !$('signalHud').hidden, hudItemId: hudItemId,
         liveBanner: !$('liveBanner').hidden, demoStale: !!(it && it.demo && it.apiStale),
         activeBottomTab: activeBottomTab,
+        filt: { ped: !!filt.ped, sig: !!filt.sig, live: !!filt.live, nosig: !!filt.nosig },
+        favOnly: !!favOnly, desktopPanel: isDesktopPanel(),
+        myTabLabel: $('myTabLab') ? $('myTabLab').textContent : '',
         markerRel: mapReady ? 'ok' : 'pending'
       };
     },

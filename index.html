@@ -17,6 +17,9 @@
 </head>
 <body>
 
+<!-- 데스크톱(≥900px) 좌측 고정 패널 배경 -->
+<div id="panelBg" class="panel-bg" aria-hidden="true"></div>
+
 <!-- 360° 회전 스테이지: 지도보다 큰 정사각형을 뷰포트 중심에 두고 rotate -->
 <div id="mapViewport" class="map-viewport">
   <div id="mapStage" class="map-stage">
@@ -28,6 +31,11 @@
 <!-- ─────────── 상단: 통합 1줄 검색 필 + 원형 가까운 곳 버튼 + 얇은 필터 칩 1줄 ─────────── -->
 <header id="topbar" class="topbar">
   <div class="topbar-inner">
+    <div class="panel-brand" aria-hidden="true">
+      <span class="brand-mark"><i></i><i></i><i></i></span>
+      <b>초록불 지도</b>
+      <span class="pb-sub">전국 보행신호 지도</span>
+    </div>
     <div class="top-row">
       <div class="search-shell" id="searchShell">
         <div class="brand" aria-label="초록불 지도">
@@ -54,19 +62,18 @@
       </div>
       <button type="button" id="btnNear" class="near-fab" aria-label="가까운 신호 찾기" title="가까운 곳 · 가까운 신호 찾기">
         <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.4 3.6 4.1 10.4l6.4 2.7 2.7 6.4 7.2-15.9Z"/></svg>
+        <span class="near-lab">내 주변</span>
       </button>
     </div>
-    <nav class="chips" id="chips" aria-label="지역 바로가기와 지도 필터">
-      <div class="chip-group" id="regionQuick"></div>
-      <span class="chip-sep" aria-hidden="true"></span>
-      <div class="chip-group" id="filterChips">
+    <nav class="chips" id="chips" aria-label="지도 필터와 지역 바로가기">
+      <div class="chip-group" id="filterChips" role="group" aria-label="지도 표시 필터">
         <button type="button" class="chip on" data-f="ped" aria-pressed="true">보행신호</button>
         <button type="button" class="chip on" data-f="sig" aria-pressed="true">신호등</button>
-        <button type="button" class="chip on" data-f="live" aria-pressed="true">실시간 연동</button>
+        <button type="button" class="chip" data-f="live" aria-pressed="false">실시간 연동</button>
         <button type="button" class="chip" data-f="nosig" aria-pressed="false">무신호</button>
       </div>
       <span class="chip-sep" aria-hidden="true"></span>
-      <div class="chip-group" id="regionQuickEnd"></div>
+      <div class="chip-group" id="regionQuick" role="group" aria-label="지역 바로가기"></div>
     </nav>
   </div>
 </header>
@@ -78,7 +85,7 @@
   </span>
   <div class="lb-txt">
     <b>실시간 연동 준비 중</b>
-    <span>울산 남구 테스트 예시 1곳 · 실제 API 아님</span>
+    <span>울산 남구 예시 1곳 · 실제 API 아님</span>
   </div>
   <button type="button" id="liveBannerClose" class="lb-close" aria-label="안내 닫기">
     <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -127,10 +134,6 @@
   </div>
   <button type="button" id="mapTypeBtn" class="mc-circle" aria-pressed="false" aria-label="스카이뷰로 전환" title="레이어 · 일반 지도 ↔ 스카이뷰">
     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.4 3.4 8 12 12.6 20.6 8 12 3.4Z"/><path d="M3.4 12.1 12 16.7l8.6-4.6"/><path d="M3.4 16.1 12 20.7l8.6-4.6"/></svg>
-  </button>
-  <button type="button" id="favBtn" class="mc-circle" aria-pressed="false" aria-label="즐겨찾기만 보기" title="즐겨찾기만 보기">
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.3l2.66 5.66 6.14.76-4.54 4.23 1.19 6.07L12 16.98l-5.45 3.04 1.19-6.07L3.2 9.72l6.14-.76z"/></svg>
-    <span id="favBadge" class="mc-badge" hidden></span>
   </button>
   <button type="button" id="rotBtn" class="mc-circle mc-compass" aria-label="나침반 · 정북 방향 · 탭하면 정북 복귀" aria-pressed="false" title="나침반 — 탭하면 정북으로 (두 손가락 비틀기 · Shift+드래그로 회전)">
     <svg class="cmp" viewBox="0 0 24 24" width="23" height="23" aria-hidden="true">
@@ -422,9 +425,9 @@
     <span class="btab-lab">저장</span>
     <span id="btabSavedN" class="btab-badge" hidden></span>
   </button>
-  <button type="button" id="btabMy" class="btab" data-btab="my">
+  <button type="button" id="btabMy" class="btab" data-btab="my" data-auth="out" aria-label="로그인">
     <span class="btab-ico" id="myTabAva" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20.2c.8-3.4 3.6-5.4 7.2-5.4s6.4 2 7.2 5.4"/></svg></span>
-    <span class="btab-lab" id="myTabLab">MY</span>
+    <span class="btab-lab" id="myTabLab">로그인</span>
   </button>
 </nav>
 
@@ -493,7 +496,7 @@
       <p id="lmMsg" class="lm-msg" role="alert" aria-live="polite" hidden></p>
       <button type="submit" id="lmSubmit" class="lm-submit">로그인</button>
     </form>
-    <p id="lmPrivacy" class="lm-privacy">비밀번호는 우리 서버에 저장되지 않고 Supabase 인증으로만 처리돼요. <b>이메일은 다른 사용자에게 절대 보이지 않아요.</b></p>
+    <p id="lmPrivacy" class="lm-privacy">비밀번호는 암호화된 보안 서버로 안전하게 전송되고 원래 값 그대로는 저장되지 않아요. <b>이메일은 다른 사용자에게 절대 보이지 않아요.</b></p>
   </div>
 </div>
 
