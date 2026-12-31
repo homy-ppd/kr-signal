@@ -7,7 +7,8 @@
 
   /* ─────────── 상수 ─────────── */
   var DEFAULT_GREEN = 30, DEFAULT_RED = 75, DEFAULT_CROSS = 18;
-  var LIMITS = { green: [5, 99], red: [5, 180], crossSec: [5, 45] };
+  // 범위는 Supabase 스키마(supabase/schema.sql)의 CHECK 제약과 맞춰 둔다.
+  var LIMITS = { green: [5, 180], red: [5, 300], crossSec: [5, 45] };
   var BASE_ANCHOR = Date.parse('2026-01-01T00:00:00+09:00');
   var CENTER = { lat: 35.8752, lon: 127.1302 };
   var INIT_LEVEL = 4;
@@ -87,6 +88,19 @@
   var sw = { running: false, startMs: 0, lap1Ms: null };
   var swFor = null;
 
+  /* 클라우드(Supabase) · 로그인 · 실시간 공유 상태 */
+  var CFG = { url: '', key: '', ready: false, libMissing: false };
+  var sb = null;                                  // supabase-js 클라이언트
+  var auth = { user: null, nick: '' };
+  var cloud = { statesRequested: false, channel: null, connected: false, saving: {} };
+  var editsCache = {};                            // signalId -> 최근 보정 5건
+  var editsLoading = {};
+  var editsError = {};
+  var pendingGate = null;                         // 로그인 후 이어서 실행할 동작
+  var loginMode = 'in';                           // 'in' | 'up'
+  var authBusy = false;
+  var sheetTab = 'info';                          // 'info' | 'history'
+
   /* ─────────── 신호 계산 (미니앱과 동일한 모델) ─────────── */
   function blinkSecOf(cfg) {
     var g = cfg.green;
@@ -104,7 +118,7 @@
       if (t < r) { phase = 'red'; remainMs = r - t; }
       else { phase = 'green'; remainMs = cyc - t; }
     }
-    var bl = blinkSecOf(cfg);
+    var bl = Math.max(1, Math.min(cfg.warnSec || blinkSecOf(cfg), Math.max(1, cfg.green - 1)));
     var stage = phase === 'red' ? 'red' : (remainMs <= bl * 1000 ? 'blink' : 'green');
     var toRedMs = stage === 'red' ? null : remainMs;
     var toGreenMs = stage === 'red' ? remainMs : remainMs + r;
@@ -130,25 +144,40 @@
   function readFav(id) {
     try { return localStorage.getItem(LS.fav + id) === '1'; } catch (e) { return false; }
   }
+  function clampWarnSec(w, green) {
+    var hi = Math.max(3, Math.min(60, green - 1));
+    var v = Number(w);
+    if (!isFinite(v)) v = blinkSecOf({ green: green });
+    return clampInt(v, 3, hi);
+  }
   function applyStoredCfg(it, o) {
     if (!o) return;
     if (isNum(o.green)) it.green = clampInt(o.green, LIMITS.green[0], LIMITS.green[1]);
     if (isNum(o.red)) it.red = clampInt(o.red, LIMITS.red[0], LIMITS.red[1]);
     if (isNum(o.crossSec)) it.crossSec = clampInt(o.crossSec, LIMITS.crossSec[0], LIMITS.crossSec[1]);
+    it.warnSec = isNum(o.warnSec) ? clampWarnSec(o.warnSec, it.green) : blinkSecOf({ green: it.green });
     if (isNum(o.anchorMs)) it.anchorMs = o.anchorMs;
     if (o.anchorPhase === 'green' || o.anchorPhase === 'red') it.anchorPhase = o.anchorPhase;
     it.measured = !!o.measured;
     it.anchored = !!o.anchored;
     it.syncCount = isNum(o.syncCount) ? Math.max(0, Math.round(o.syncCount)) : (it.anchored ? 1 : 0);
+    it.cloud = !!o.cloud && it.anchored;
+    it.tempOnly = !!o.tempOnly;
+    it.editorNick = o.editorNick ? String(o.editorNick).slice(0, 20) : '';
+    it.updatedAt = o.updatedAt ? String(o.updatedAt) : '';
     it.stored = true;
   }
   function persist(it) {
     try {
       localStorage.setItem(LS.cfg + it.id, JSON.stringify({
-        green: it.green, red: it.red, crossSec: it.crossSec,
+        green: it.green, red: it.red, crossSec: it.crossSec, warnSec: it.warnSec,
         anchorMs: it.anchorMs, anchorPhase: it.anchorPhase,
         measured: it.measured, anchored: it.anchored,
-        syncCount: it.syncCount || 0, updatedAt: Date.now()
+        syncCount: it.syncCount || 0,
+        cloud: !!it.cloud, tempOnly: !!it.tempOnly,
+        editorNick: it.editorNick || '',
+        updatedAt: it.cloud ? (it.updatedAt || '') : '',
+        savedAt: Date.now()
       }));
     } catch (e) {}
     it.stored = true;
@@ -160,8 +189,10 @@
     function initCfg(it) {
       it.idx = idx++;
       it.green = DEFAULT_GREEN; it.red = DEFAULT_RED; it.crossSec = DEFAULT_CROSS;
+      it.warnSec = blinkSecOf({ green: DEFAULT_GREEN });
       it.anchorMs = BASE_ANCHOR + it.idx * 11000; it.anchorPhase = 'green';
       it.measured = false; it.anchored = false; it.syncCount = 0; it.stored = false;
+      it.cloud = false; it.tempOnly = false; it.editorNick = ''; it.updatedAt = '';
       applyStoredCfg(it, readCfg(it.id));
       it.fav = readFav(it.id);
     }
@@ -233,14 +264,18 @@
     var sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
     var core = pad2(d.getHours()) + '시 ' + pad2(d.getMinutes()) + '분 ' + pad2(d.getSeconds()) + '초';
     var datePart = sameDay ? '' : (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ';
-    return '보정 시각: ' + datePart + core + ' · ' + (it.syncCount || 1) + '회 측정';
+    return '보정 시각: ' + datePart + core + ' · ' + (it.syncCount || 1) + (it.cloud ? '명 확인' : '회 측정');
   }
   function renderBadge(badgeEl, metaEl, it) {
     if (!badgeEl) return;
-    if (it.anchored) {
+    if (it.tempOnly) {
+      badgeEl.className = 'meas-badge temp';
+      badgeEl.textContent = '내 폰에만 임시 적용';
+      if (metaEl) metaEl.textContent = '공유 안 됨 · 로그인하면 모두에게 반영돼요';
+    } else if (it.anchored) {
       badgeEl.className = 'meas-badge measured';
       badgeEl.textContent = '실측 완료';
-      if (metaEl) metaEl.textContent = calibText(it, Date.now());
+      if (metaEl) metaEl.textContent = (it.editorNick ? it.editorNick + '님 · ' : '') + calibText(it, Date.now());
     } else if (it.measured) {
       badgeEl.className = 'meas-badge demo';
       badgeEl.textContent = '시각 미동기화';
@@ -256,7 +291,8 @@
     }
   }
   function calibShort(it, now) {
-    if (it.anchored) return calibText(it, now);
+    if (it.tempOnly) return '보정: 내 폰에만 임시 적용 (공유 안 됨)';
+    if (it.anchored) return (it.editorNick ? it.editorNick + '님 · ' : '') + calibText(it, now);
     if (it.measured) return '보정: 주기만 실측 (시각 미동기화)';
     if (!it.timer) return '보정: 타이머 대상 아님';
     return '보정: 미실측 (예시 주기)';
@@ -549,6 +585,8 @@
     renderBadge($('shBadge'), $('shMeta'), it);
     renderOfficial(it);
     $('soonBadge').hidden = true;
+    updateHistCount();
+    if (sheetTab === 'history') renderHistory();
   }
   function updateSheetLive(now) {
     var it = selItem();
@@ -595,6 +633,7 @@
     vibeFiredKey = '';
     if (prev && markers[prev]) refreshMarkerVisual(prev, true);
     if (markers[id]) refreshMarkerVisual(id, true);
+    prefetchHistory(id);
     renderSheet();
     openSheet();
     if (opts.pan && map) {
@@ -708,7 +747,8 @@
     }
     renderBadge($('drBadge'), $('drMeta'), it);
     $('drReset').disabled = !it.timer;
-    $('drReset').style.display = it.timer ? '' : 'none';
+    $('drReset').style.display = (it.timer && !it.cloud) ? '' : 'none';
+    updateDrawerAuthHint();
     if (swFor !== it.id) {
       swFor = it.id;
       swReset();
@@ -735,16 +775,17 @@
     var it = selItem();
     if (!it) { toast('먼저 지도에서 신호를 선택하세요.'); return; }
     if (!it.timer) { toast('보행신호가 없는 지점이라 시간을 맞출 수 없어요.'); return; }
-    it.anchorMs = Date.now();
-    it.anchorPhase = phase;
-    it.measured = true;
-    it.anchored = true;
-    it.syncCount = (it.syncCount || 0) + 1;
-    persist(it);
-    refreshItem(it);
-    toast(phase === 'green'
-      ? '지금 초록 시작에 맞췄어요 · ' + it.green + '초 카운트다운'
-      : '지금 빨강 시작에 맞췄어요 · ' + it.red + '초 카운트다운');
+    gateEdit(function () {
+      var snap = snapshotOf(it);
+      snap.anchorMs = Date.now();
+      snap.anchorPhase = phase;
+      snap.measured = true;
+      snap.anchored = true;
+      commitSnapshot(it, snap, phase === 'green' ? '지금 초록 시작' : '지금 빨강 시작',
+        phase === 'green'
+          ? '지금 초록 시작에 맞췄어요 · ' + it.green + '초 카운트다운'
+          : '지금 빨강 시작에 맞췄어요 · ' + it.red + '초 카운트다운');
+    });
   }
   function nudge(key, d) {
     var it = selItem();
@@ -752,18 +793,28 @@
     var lim = LIMITS[key];
     var v = clampInt(it[key] + d, lim[0], lim[1]);
     if (v === it[key]) { toast((key === 'green' ? '초록' : '빨강') + ' 시간은 ' + lim[0] + '~' + lim[1] + '초 범위예요'); return; }
-    it[key] = v;
-    persist(it);
-    refreshItem(it);
-    toast((key === 'green' ? '초록' : '빨강') + ' ' + v + '초' + (it.anchored ? '' : ' (예시값 조정)'));
+    gateEdit(function () {
+      var snap = snapshotOf(it);
+      snap[key] = v;
+      if (key === 'green') snap.warnSec = clampWarnSec(snap.warnSec, snap.green);
+      commitSnapshot(it, snap,
+        (key === 'green' ? '초록 ' : '빨강 ') + (d > 0 ? '+' : '') + d + '초',
+        (key === 'green' ? '초록' : '빨강') + ' ' + snap[key] + '초' + (snap.anchored ? '' : ' (예시값 조정)'));
+    });
   }
   function resetDemo() {
     var it = selItem();
     if (!it) return;
+    if (it.cloud) {
+      toast('모두에게 공유 중인 보정값이에요 · 새로 맞추거나 되돌리기로 바꿀 수 있어요.');
+      return;
+    }
     try { localStorage.removeItem(LS.cfg + it.id); } catch (e) {}
     it.green = DEFAULT_GREEN; it.red = DEFAULT_RED; it.crossSec = DEFAULT_CROSS;
+    it.warnSec = blinkSecOf({ green: DEFAULT_GREEN });
     it.anchorMs = BASE_ANCHOR + it.idx * 11000; it.anchorPhase = 'green';
     it.measured = false; it.anchored = false; it.syncCount = 0; it.stored = false;
+    it.cloud = false; it.tempOnly = false; it.editorNick = ''; it.updatedAt = '';
     refreshItem(it);
     toast('예시값으로 되돌렸어요 · 초록 ' + DEFAULT_GREEN + '초 · 빨강 ' + DEFAULT_RED + '초');
   }
@@ -820,14 +871,14 @@
     if (redMs < 2000) { toast('빨강 구간을 조금 더 잰 뒤 ‘주기 적용’을 눌러 주세요.'); return; }
     var g = clampInt(Math.round(sw.lap1Ms / 1000), LIMITS.green[0], LIMITS.green[1]);
     var r = clampInt(Math.round(redMs / 1000), LIMITS.red[0], LIMITS.red[1]);
-    it.green = g; it.red = r;
-    it.anchorMs = Date.now(); it.anchorPhase = 'green';
-    it.measured = true; it.anchored = true;
-    it.syncCount = (it.syncCount || 0) + 1;
-    persist(it);
-    swReset();
-    refreshItem(it);
-    toast('실측 완료 · 초록 ' + g + '초 · 빨강 ' + r + '초');
+    gateEdit(function () {
+      var snap = snapshotOf(it);
+      snap.green = g; snap.red = r;
+      snap.warnSec = clampWarnSec(blinkSecOf({ green: g }), g);
+      snap.anchorMs = Date.now(); snap.anchorPhase = 'green';
+      snap.measured = true; snap.anchored = true;
+      commitSnapshot(it, snap, '스톱워치 실측', '실측 완료 · 초록 ' + g + '초 · 빨강 ' + r + '초', function () { swReset(); });
+    });
   }
   function updateStopwatch(now) {
     if (!sw.running) return;
@@ -982,6 +1033,593 @@
     }
   }
 
+  /* ─────────── 클라우드(Supabase) · 로그인 · 실시간 공유 ─────────── */
+  function readCloudConfig() {
+    var mu = document.querySelector('meta[name="supabase-url"]');
+    var mk = document.querySelector('meta[name="supabase-anon-key"]');
+    var u = mu ? String(mu.getAttribute('content') || '').trim() : '';
+    var k = mk ? String(mk.getAttribute('content') || '').trim() : '';
+    if (!u || !k) return null;
+    if (u.indexOf('__') !== -1 || k.indexOf('__') !== -1) return null;
+    if (!/^https:\/\/[^\s/]+/i.test(u)) return null;
+    return { url: u.replace(/\/+$/, ''), key: k };
+  }
+  function nickFromUser(u) {
+    var meta = (u && u.user_metadata) || {};
+    var n = String(meta.nickname || meta.nick || '').trim();
+    if (!n) n = '이웃' + String((u && u.id) || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 4);
+    return n.slice(0, 20);
+  }
+  function applySession(session) {
+    var u = (session && session.user) ? session.user : null;
+    auth.user = u || null;
+    auth.nick = u ? nickFromUser(u) : '';
+  }
+  function initCloud() {
+    var c = readCloudConfig();
+    if (!c) return;
+    CFG.url = c.url; CFG.key = c.key;
+    if (!(window.supabase && typeof window.supabase.createClient === 'function')) {
+      CFG.libMissing = true;
+      return;
+    }
+    try {
+      sb = window.supabase.createClient(CFG.url, CFG.key, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+      });
+      CFG.ready = true;
+    } catch (e) {
+      sb = null; CFG.libMissing = true;
+      return;
+    }
+    sb.auth.onAuthStateChange(function (evt, session) {
+      applySession(session || null);
+      setTimeout(function () {
+        updateAuthUI();
+        updateDrawerAuthHint();
+        if (sheetOpen && sheetTab === 'history') renderHistory();
+      }, 0);
+    });
+    sb.auth.getSession().then(function (res) {
+      if (res && res.data && res.data.session) {
+        applySession(res.data.session);
+        updateAuthUI();
+        updateDrawerAuthHint();
+      }
+    }).catch(function () {});
+  }
+  function updateAuthUI() {
+    var b = $('authBtn'), nk = $('authNick'), lo = $('authLogout');
+    if (!b || !nk || !lo) return;
+    var logged = !!(auth.user && sb);
+    b.hidden = logged;
+    nk.hidden = !logged;
+    lo.hidden = !logged;
+    if (logged) {
+      nk.textContent = '🌱 ' + auth.nick;
+      nk.title = auth.nick + '님으로 로그인됨 · 다른 사용자에게는 이 닉네임만 보여요';
+    }
+  }
+  function updateDrawerAuthHint() {
+    var el = $('drAuthHint');
+    if (!el) return;
+    el.classList.remove('signed', 'offline');
+    if (!sb) {
+      el.classList.add('offline');
+      el.textContent = CFG.libMissing
+        ? '로그인 모듈을 불러오지 못했어요 · 지금은 내 폰에만 임시로 저장돼요.'
+        : '클라우드 미설정 · 지금은 내 폰에만 임시로 저장돼요.';
+    } else if (auth.user) {
+      el.classList.add('signed');
+      el.textContent = '🌱 ' + auth.nick + '님으로 로그인됨 · 저장하면 모두에게 실시간으로 공유돼요.';
+    } else {
+      el.textContent = '로그인하고 맞추면 모두에게 실시간으로 공유돼요. (둘러보기는 로그인 없이도 자유)';
+    }
+  }
+
+  /* ── 클라우드 데이터 ── */
+  function cloudRowSig(row) {
+    return [row.green_sec, row.red_sec, row.warn_sec, row.phase_epoch_ms, row.phase].join('|');
+  }
+  function itemSig(it) {
+    return [it.green, it.red, it.warnSec, it.anchorMs, it.anchorPhase].join('|');
+  }
+  function cloudStart() {
+    if (!sb) return;
+    startRealtime();
+    if (cloud.statesRequested) return;
+    cloud.statesRequested = true;
+    sb.from('signal_states').select('*').then(function (res) {
+      if (res && res.error) { cloud.statesRequested = false; return; }
+      var rows = (res && res.data) || [];
+      for (var i = 0; i < rows.length; i++) applyCloudRow(rows[i]);
+    }).catch(function () { cloud.statesRequested = false; });
+  }
+  function startRealtime() {
+    if (!sb || cloud.channel) return;
+    try {
+      cloud.channel = sb.channel('eco-signal-live')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_states' }, function (payload) { onRemoteState(payload); })
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'signal_edits' }, function (payload) { onRemoteEdit(payload); })
+        .subscribe(function (status) { cloud.connected = (status === 'SUBSCRIBED'); });
+    } catch (e) { cloud.channel = null; }
+  }
+  function applyCloudRow(row) {
+    if (!row || !row.id) return false;
+    var it = byId[row.id];
+    if (!it) return false;
+    var changed = itemSig(it) !== cloudRowSig(row) || !it.cloud || it.tempOnly;
+    it.green = clampInt(Number(row.green_sec), LIMITS.green[0], LIMITS.green[1]);
+    it.red = clampInt(Number(row.red_sec), LIMITS.red[0], LIMITS.red[1]);
+    it.warnSec = clampWarnSec(row.warn_sec, it.green);
+    it.anchorMs = Number(row.phase_epoch_ms);
+    it.anchorPhase = row.phase === 'red' ? 'red' : 'green';
+    it.measured = true;
+    it.anchored = true;
+    it.syncCount = Math.max(1, Math.round(Number(row.confirm_count) || 1));
+    it.cloud = true;
+    it.tempOnly = false;
+    it.editorNick = row.editor_nick ? String(row.editor_nick).slice(0, 20) : '';
+    it.updatedAt = row.updated_at || '';
+    persist(it);
+    refreshItem(it);
+    return changed;
+  }
+  function onRemoteState(payload) {
+    var row = payload && payload.new;
+    if (!row || !row.id) return;
+    var it = byId[row.id];
+    if (!it) return;
+    var isMine = !!(auth.user && row.updated_by === auth.user.id);
+    var changed = applyCloudRow(row);
+    if (isMine || !changed) return;
+    var title = it.title || it.road || '이 신호';
+    toast('방금 ' + (row.editor_nick || '누군가') + '님이 ' + title + ' 신호를 맞췄어요');
+  }
+  function onRemoteEdit(payload) {
+    var row = payload && payload.new;
+    if (!row || !row.signal_id) return;
+    var list = editsCache[row.signal_id];
+    if (list) {
+      var exists = false;
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i].edit_id) === String(row.edit_id)) { exists = true; break; }
+      }
+      if (!exists) {
+        list.push(row);
+        list.sort(function (a, b) {
+          var ta = Date.parse(a.created_at) || 0, tb = Date.parse(b.created_at) || 0;
+          if (tb !== ta) return tb - ta;
+          return (Number(b.edit_id) || 0) - (Number(a.edit_id) || 0);
+        });
+        editsCache[row.signal_id] = list.slice(0, 5);
+      }
+    }
+    if (selectedId === row.signal_id) {
+      updateHistCount();
+      if (sheetOpen && sheetTab === 'history') renderHistory();
+    }
+  }
+
+  /* ── 보정 기록(이력) ── */
+  function prefetchHistory(signalId) {
+    if (!sb || !signalId || editsCache[signalId] || editsLoading[signalId]) return;
+    editsLoading[signalId] = true;
+    sb.from('signal_edits')
+      .select('edit_id,signal_id,green_sec,red_sec,warn_sec,phase_epoch_ms,phase,editor_id,editor_nick,note,created_at')
+      .eq('signal_id', signalId)
+      .order('created_at', { ascending: false })
+      .order('edit_id', { ascending: false })
+      .limit(5)
+      .then(function (res) {
+        editsLoading[signalId] = false;
+        if (res && res.error) { editsError[signalId] = true; editsCache[signalId] = []; }
+        else { editsError[signalId] = false; editsCache[signalId] = (res && res.data) || []; }
+        if (selectedId === signalId) {
+          updateHistCount();
+          if (sheetOpen && sheetTab === 'history') renderHistory();
+        }
+      })
+      .catch(function () {
+        editsLoading[signalId] = false;
+        editsError[signalId] = true;
+        editsCache[signalId] = [];
+        if (selectedId === signalId && sheetOpen && sheetTab === 'history') renderHistory();
+      });
+  }
+  function refreshHistory(signalId) {
+    if (!sb || !signalId) return;
+    if (!editsCache[signalId] && !editsError[signalId]) return; // 한 번도 안 받은 신호는 그대로 둠
+    if (editsLoading[signalId]) { setTimeout(function () { refreshHistory(signalId); }, 250); return; }
+    delete editsCache[signalId];
+    editsError[signalId] = false;
+    prefetchHistory(signalId);
+  }
+  function fmtWhen(iso) {
+    var t = Date.parse(iso);
+    if (!isFinite(t)) return '';
+    var diff = Math.max(0, Date.now() - t);
+    if (diff < 10000) return '방금';
+    if (diff < 60000) return Math.max(1, Math.floor(diff / 1000)) + '초 전';
+    if (diff < 3600000) return Math.floor(diff / 60000) + '분 전';
+    var d = new Date(t), n = new Date();
+    var hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    if (d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()) return hm;
+    var y = new Date(n.getTime() - 86400000);
+    if (d.getFullYear() === y.getFullYear() && d.getMonth() === y.getMonth() && d.getDate() === y.getDate()) return '어제 ' + hm;
+    return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + hm;
+  }
+  function editMatchesState(it, e) {
+    if (!it || !it.cloud || it.tempOnly) return false;
+    return Number(e.green_sec) === it.green && Number(e.red_sec) === it.red &&
+      Number(e.phase_epoch_ms) === it.anchorMs && (e.phase === 'red' ? 'red' : 'green') === it.anchorPhase;
+  }
+  function updateHistCount() {
+    var el = $('histCount');
+    if (!el) return;
+    var list = selectedId ? editsCache[selectedId] : null;
+    el.textContent = (list && list.length) ? String(list.length) : '';
+  }
+  function renderHistory() {
+    var box = $('histList'), noteEl = $('histNote');
+    var it = selItem();
+    updateHistCount();
+    if (!box) return;
+    if (!it) { box.innerHTML = ''; if (noteEl) noteEl.textContent = ''; return; }
+    if (!sb) {
+      box.innerHTML = '<div class="hist-empty">보정 기록은 클라우드가 연결되면 여기에 보여요.<br>지금은 이 기기에만 임시로 저장됩니다.</div>';
+      if (noteEl) noteEl.textContent = '';
+      return;
+    }
+    var list = editsCache[it.id];
+    if (!list) {
+      box.innerHTML = '<div class="hist-empty"><span class="spinner sm"></span>기록을 불러오는 중…</div>';
+      if (noteEl) noteEl.textContent = '';
+      prefetchHistory(it.id);
+      return;
+    }
+    if (!list.length) {
+      box.innerHTML = '<div class="hist-empty">' + (editsError[it.id] ? '기록을 불러오지 못했어요.<br>잠시 후 다시 열어 보세요.' : '아직 보정 기록이 없어요.<br>첫 실측을 남겨 보세요.') + '</div>';
+      if (noteEl) noteEl.textContent = '';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      var cur = editMatchesState(it, e);
+      var nick = e.editor_nick || '이웃';
+      var phaseTxt = e.phase === 'red' ? '빨강 시작' : '초록 시작';
+      var anchor = new Date(Number(e.phase_epoch_ms));
+      var anchorTxt = isFinite(anchor.getTime())
+        ? (pad2(anchor.getHours()) + ':' + pad2(anchor.getMinutes()) + ':' + pad2(anchor.getSeconds())) : '';
+      html += '<div class="hist-item' + (cur ? ' current' : '') + '">' +
+        '<div class="hist-main">' +
+          '<div class="hist-top">' +
+            '<b class="hist-nick" title="' + esc(nick) + '">' + esc(nick) + '</b>' +
+            '<span class="hist-when">' + esc(fmtWhen(e.created_at)) + '</span>' +
+            (cur ? '<span class="hist-cur">지금 적용 중</span>' : '') +
+          '</div>' +
+          '<div class="hist-val">초록 <b class="hg">' + Number(e.green_sec) + '초</b> · 빨강 <b class="hr">' + Number(e.red_sec) + '초</b> · 점멸 ' + Number(e.warn_sec) + '초</div>' +
+          '<div class="hist-sub">' + (e.note ? esc(e.note) + ' · ' : '') + phaseTxt + (anchorTxt ? ' ' + anchorTxt + ' 기준' : '') + '</div>' +
+        '</div>' +
+        (cur ? '' : '<button type="button" class="hist-undo" data-edit="' + esc(String(e.edit_id)) + '">이 값으로 되돌리기</button>') +
+        '</div>';
+    }
+    box.innerHTML = html;
+    if (noteEl) {
+      noteEl.textContent = auth.user
+        ? '되돌리기를 누르면 이 값이 새 보정으로 저장되고 모두에게 공유돼요. (같은 신호는 10초에 한 번)'
+        : '되돌리기는 로그인하면 쓸 수 있어요. 누르면 로그인 창이 열려요.';
+    }
+  }
+  function onHistoryClick(ev) {
+    var btn = ev.target.closest ? ev.target.closest('.hist-undo') : null;
+    if (!btn) return;
+    var it = selItem();
+    if (!it) return;
+    var list = editsCache[it.id] || [];
+    var id = String(btn.getAttribute('data-edit'));
+    var target = null;
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].edit_id) === id) { target = list[i]; break; }
+    }
+    if (!target) return;
+    gateEdit(function () {
+      var g = clampInt(Number(target.green_sec), LIMITS.green[0], LIMITS.green[1]);
+      var snap = {
+        green: g,
+        red: clampInt(Number(target.red_sec), LIMITS.red[0], LIMITS.red[1]),
+        warnSec: clampWarnSec(target.warn_sec, g),
+        anchorMs: Number(target.phase_epoch_ms),
+        anchorPhase: target.phase === 'red' ? 'red' : 'green',
+        measured: true,
+        anchored: true
+      };
+      commitSnapshot(it, snap, '되돌림 · ' + (target.editor_nick || '이전') + '님 값',
+        '이 값으로 되돌렸어요 · 초록 ' + snap.green + '초 · 빨강 ' + snap.red + '초');
+    });
+  }
+
+  /* ── 보정 저장(공유 또는 내 폰에만 임시) ── */
+  function snapshotOf(it) {
+    return {
+      green: it.green, red: it.red,
+      warnSec: it.warnSec || blinkSecOf({ green: it.green }),
+      anchorMs: it.anchorMs, anchorPhase: it.anchorPhase,
+      measured: !!it.measured, anchored: !!it.anchored
+    };
+  }
+  function applyLocalSnapshot(it, snap) {
+    it.green = clampInt(snap.green, LIMITS.green[0], LIMITS.green[1]);
+    it.red = clampInt(snap.red, LIMITS.red[0], LIMITS.red[1]);
+    it.warnSec = clampWarnSec(snap.warnSec, it.green);
+    it.anchorMs = snap.anchorMs;
+    it.anchorPhase = snap.anchorPhase === 'red' ? 'red' : 'green';
+    it.measured = !!snap.measured;
+    it.anchored = !!snap.anchored;
+  }
+  function anchoredSnapshot(it, snap, now) {
+    if (snap.anchored) return snap;
+    // 예시 주기에서 바로 ±조정한 경우: 지금 보이는 위상을 그대로 유지하도록 기준 시각을 지금으로 옮김
+    var st = stateAt(it, now);
+    var durMs = (st.phase === 'green' ? it.green : it.red) * 1000;
+    var elapsed = Math.max(0, durMs - st.remainMs);
+    var out = {};
+    for (var k in snap) out[k] = snap[k];
+    out.anchorPhase = st.phase;
+    out.anchorMs = Math.round(now - elapsed);
+    out.measured = true;
+    out.anchored = true;
+    return out;
+  }
+  function commitSnapshot(it, snap, note, okMsg, onDone) {
+    if (!it) return;
+    if (sb && auth.user) {
+      if (cloud.saving[it.id]) { toast('저장 중이에요… 잠시만요'); return; }
+      var payload = anchoredSnapshot(it, snap, Date.now());
+      cloud.saving[it.id] = true;
+      sb.rpc('save_signal_calibration', {
+        p_signal_id: it.id,
+        p_green_sec: payload.green,
+        p_red_sec: payload.red,
+        p_warn_sec: payload.warnSec,
+        p_phase_epoch_ms: payload.anchorMs,
+        p_phase: payload.anchorPhase,
+        p_nick: auth.nick,
+        p_note: note || null
+      }).then(function (res) {
+        cloud.saving[it.id] = false;
+        if (res && res.error) { handleSaveError(res.error); return; }
+        var row = (res && res.data) ? (Array.isArray(res.data) ? res.data[0] : res.data) : null;
+        if (row && row.id) {
+          applyCloudRow(row);
+        } else {
+          applyLocalSnapshot(it, payload);
+          it.cloud = true; it.tempOnly = false; it.editorNick = auth.nick;
+          persist(it); refreshItem(it);
+        }
+        // 내 저장도 기록 탭에 바로 반영되도록 목록을 새로 받아 온다 (실시간 이벤트와 중복은 edit_id로 걸러냄)
+        refreshHistory(it.id);
+        toast(okMsg);
+        if (onDone) onDone();
+      }).catch(function () {
+        cloud.saving[it.id] = false;
+        toast('저장하지 못했어요 · 인터넷 연결을 확인해 주세요.');
+      });
+      return;
+    }
+    // 로그아웃 상태(내 폰에만 임시로 테스트): 공유하지 않고 이 기기에만 저장
+    applyLocalSnapshot(it, snap);
+    if (it.anchored) it.syncCount = (it.syncCount || 0) + 1;
+    it.tempOnly = true;
+    it.cloud = false;
+    it.editorNick = '';
+    persist(it);
+    refreshItem(it);
+    toast(okMsg + ' · 내 폰에만 임시 저장');
+    if (onDone) onDone();
+  }
+  function handleSaveError(err) {
+    var msg = String((err && (err.message || err.error_description || err.details)) || '');
+    var code = String((err && (err.code || err.error_code)) || '');
+    if (msg.indexOf('RATE_LIMITED') === 0) { toast(msg.replace(/^RATE_LIMITED:\s*/, '')); return; }
+    if (msg.indexOf('AUTH_REQUIRED') === 0 || code === 'PGRST301' || code === 'PGRST303' || /jwt|not authenticated|token is expired/i.test(msg)) {
+      toast('로그인이 만료됐어요. 다시 로그인해 주세요.');
+      openLoginModal({ gate: false });
+      return;
+    }
+    if (msg.indexOf('BAD_RANGE') === 0 || msg.indexOf('BAD_NICKNAME') === 0 || msg.indexOf('BAD_SIGNAL') === 0) {
+      toast(msg.replace(/^[A-Z_]+:\s*/, '')); return;
+    }
+    if (/failed to fetch|networkerror|load failed/i.test(msg)) { toast('저장하지 못했어요 · 인터넷 연결을 확인해 주세요.'); return; }
+    toast('저장하지 못했어요 · 잠시 후 다시 시도해 주세요.');
+  }
+  function gateEdit(fn) {
+    if (sb && auth.user) { fn(); return; }
+    pendingGate = fn;
+    openLoginModal({ gate: true });
+  }
+
+  /* ── 로그인 모달 ── */
+  function clearLoginMsg() {
+    var el = $('lmMsg');
+    if (!el) return;
+    el.hidden = true; el.className = 'lm-msg'; el.textContent = '';
+  }
+  function showLoginMsg(type, text) {
+    var el = $('lmMsg');
+    if (!el) return;
+    el.className = 'lm-msg ' + (type === 'ok' ? 'ok' : 'err');
+    el.textContent = text;
+    el.hidden = false;
+  }
+  function setLoginBusy(b) {
+    authBusy = !!b;
+    var btn = $('lmSubmit');
+    if (!btn) return;
+    btn.disabled = !!b || !sb;
+    btn.textContent = b ? '잠시만요…' : (loginMode === 'up' ? '가입하고 시작하기' : '로그인');
+  }
+  function setLoginMode(mode) {
+    loginMode = (mode === 'up') ? 'up' : 'in';
+    var up = loginMode === 'up';
+    $('lmTabIn').classList.toggle('on', !up);
+    $('lmTabUp').classList.toggle('on', up);
+    $('lmTabIn').setAttribute('aria-selected', up ? 'false' : 'true');
+    $('lmTabUp').setAttribute('aria-selected', up ? 'true' : 'false');
+    $('lmTitle').textContent = up ? '회원가입' : '로그인';
+    $('lmSub').textContent = up
+      ? '닉네임과 이메일, 비밀번호만 정하면 바로 시작할 수 있어요.'
+      : '로그인하면 실측한 신호 시간이 모두에게 실시간으로 공유돼요.';
+    $('lmNickField').hidden = !up;
+    $('lmPwHint').textContent = up ? '6자 이상' : '';
+    $('lmPw').setAttribute('autocomplete', up ? 'new-password' : 'current-password');
+    var btn = $('lmSubmit');
+    if (btn) { btn.textContent = up ? '가입하고 시작하기' : '로그인'; btn.disabled = !sb || authBusy; }
+  }
+  function openLoginModal(opts) {
+    opts = opts || {};
+    var gate = !!opts.gate;
+    if (!gate) pendingGate = null;
+    $('lmGate').hidden = !gate;
+    var offline = !sb;
+    $('lmOffline').hidden = !offline;
+    if (offline) {
+      var b = $('lmOffline').querySelector('b'), s = $('lmOffline').querySelector('span');
+      if (b) b.textContent = CFG.libMissing ? '로그인 모듈을 불러오지 못했어요' : '아직 클라우드 로그인이 설정되지 않았어요';
+      if (s) s.textContent = CFG.libMissing
+        ? '인터넷 연결을 확인한 뒤 새로고침해 주세요. 지금은 내 폰에만 임시로 저장할 수 있어요.'
+        : '지금은 내 폰에만 임시로 저장할 수 있어요. 관리자가 Supabase를 연결하면 로그인과 실시간 공유가 켜져요.';
+    }
+    $('lmTemp').hidden = !gate && !offline;
+    $('lmSep').hidden = $('lmTemp').hidden;
+    $('lmEmail').disabled = offline;
+    $('lmPw').disabled = offline;
+    $('lmNick').disabled = offline;
+    clearLoginMsg();
+    setLoginMode(loginMode);
+    $('lmSubmit').disabled = offline;
+    $('loginModal').hidden = false;
+    document.body.classList.add('lm-open');
+    setTimeout(function () {
+      var f = offline ? $('lmTemp') : (loginMode === 'up' ? $('lmNick') : $('lmEmail'));
+      if (f && !f.hidden) { try { f.focus(); } catch (e) {} }
+    }, 60);
+  }
+  function closeLoginModal(keepPending) {
+    var m = $('loginModal');
+    if (m) m.hidden = true;
+    document.body.classList.remove('lm-open');
+    if (!keepPending) pendingGate = null;
+    clearLoginMsg();
+  }
+  function mapAuthError(err) {
+    var code = String((err && (err.code || err.error_code)) || '');
+    var msg = String((err && (err.message || err.error_description || err.msg)) || '');
+    var low = msg.toLowerCase();
+    if (code === 'invalid_credentials' || low.indexOf('invalid login credentials') !== -1) return '이메일 또는 비밀번호가 맞지 않아요.';
+    if (code === 'email_not_confirmed' || low.indexOf('email not confirmed') !== -1) return '이메일 인증을 아직 안 했어요. 받은 메일함의 확인 링크를 눌러 주세요.';
+    if (code === 'user_already_exists' || low.indexOf('already registered') !== -1 || low.indexOf('already been registered') !== -1) return '이미 가입된 이메일이에요. 로그인 탭에서 로그인해 주세요.';
+    if (code === 'weak_password' || low.indexOf('password should be at least') !== -1 || low.indexOf('password is too short') !== -1) return '비밀번호는 6자 이상으로 정해 주세요.';
+    if (code === 'over_email_send_rate_limit' || low.indexOf('rate limit') !== -1) return '잠깐! 요청이 너무 잦아요. 1~2분 뒤에 다시 시도해 주세요.';
+    if (code === 'validation_failed' || low.indexOf('unable to validate email') !== -1 || low.indexOf('invalid email') !== -1) return '이메일 형식이 올바르지 않아요.';
+    if (low.indexOf('failed to fetch') !== -1 || low.indexOf('networkerror') !== -1 || low.indexOf('load failed') !== -1) return '인터넷 연결을 확인한 뒤 다시 시도해 주세요.';
+    if (low.indexOf('signups not allowed') !== -1 || low.indexOf('signup is disabled') !== -1) return '지금은 회원가입이 잠겨 있어요. 잠시 후 다시 시도해 주세요.';
+    return '문제가 생겼어요. 잠시 후 다시 시도해 주세요.';
+  }
+  function submitLogin(ev) {
+    if (ev) ev.preventDefault();
+    if (authBusy || !sb) return;
+    var up = loginMode === 'up';
+    var email = $('lmEmail').value.trim();
+    var pw = $('lmPw').value;
+    var nick = $('lmNick').value.trim().replace(/\s+/g, ' ');
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showLoginMsg('err', '이메일 주소를 확인해 주세요.');
+      try { $('lmEmail').focus(); } catch (e) {}
+      return;
+    }
+    if (!pw || pw.length < 6) {
+      showLoginMsg('err', '비밀번호는 6자 이상으로 정해 주세요.');
+      try { $('lmPw').focus(); } catch (e) {}
+      return;
+    }
+    if (up) {
+      if (!nick) {
+        showLoginMsg('err', '닉네임을 정해 주세요. 다른 사용자에게는 이 이름만 보여요.');
+        try { $('lmNick').focus(); } catch (e) {}
+        return;
+      }
+      if (nick.length > 12) { showLoginMsg('err', '닉네임은 12자까지 쓸 수 있어요.'); return; }
+      if (nick.indexOf('@') !== -1 || /\d{3}-?\d{3,4}-?\d{4}/.test(nick)) {
+        showLoginMsg('err', '닉네임에는 이메일·전화번호 같은 개인정보를 넣지 말아 주세요.');
+        return;
+      }
+    }
+    clearLoginMsg();
+    setLoginBusy(true);
+    var p = up
+      ? sb.auth.signUp({ email: email, password: pw, options: { data: { nickname: nick }, emailRedirectTo: location.origin + location.pathname } })
+      : sb.auth.signInWithPassword({ email: email, password: pw });
+    p.then(function (res) {
+      setLoginBusy(false);
+      if (res && res.error) { showLoginMsg('err', mapAuthError(res.error)); return; }
+      var session = res && res.data && res.data.session;
+      if (session) {
+        applySession(session);
+        var fn = pendingGate;
+        pendingGate = null;
+        updateAuthUI();
+        updateDrawerAuthHint();
+        closeLoginModal(true);
+        $('lmPw').value = '';
+        toast((up ? '가입 완료! ' : '') + auth.nick + '님, 로그인됐어요');
+        if (sheetOpen && sheetTab === 'history') renderHistory();
+        if (fn) setTimeout(fn, 30);
+      } else if (up) {
+        $('lmPw').value = '';
+        showLoginMsg('ok', '가입 확인 메일을 ' + email + '로 보냈어요. 메일함에서 확인 링크를 누른 뒤 로그인해 주세요.');
+      } else {
+        showLoginMsg('err', '로그인에 실패했어요. 다시 시도해 주세요.');
+      }
+    }).catch(function (err) {
+      setLoginBusy(false);
+      showLoginMsg('err', mapAuthError(err));
+    });
+  }
+  function doLogout() {
+    if (!sb) return;
+    var done = function () {
+      applySession(null);
+      updateAuthUI();
+      updateDrawerAuthHint();
+      if (sheetOpen && sheetTab === 'history') renderHistory();
+      toast('로그아웃했어요');
+    };
+    sb.auth.signOut().then(done).catch(done);
+  }
+
+  /* ── 하단 시트 탭(신호 정보 / 보정 기록) ── */
+  function setSheetTab(tab) {
+    sheetTab = (tab === 'history') ? 'history' : 'info';
+    var hist = sheetTab === 'history';
+    $('tabInfo').classList.toggle('on', !hist);
+    $('tabHistory').classList.toggle('on', hist);
+    $('tabInfo').setAttribute('aria-selected', hist ? 'false' : 'true');
+    $('tabHistory').setAttribute('aria-selected', hist ? 'true' : 'false');
+    $('paneInfo').hidden = hist;
+    $('paneHistory').hidden = !hist;
+    $('sheetBody').scrollTop = 0;
+    if (hist) {
+      if (selectedId && editsError[selectedId] && !editsLoading[selectedId]) {
+        delete editsCache[selectedId];
+        editsError[selectedId] = false;
+      }
+      prefetchHistory(selectedId);
+      renderHistory();
+    }
+  }
+
   /* ─────────── 토스트 ─────────── */
   var toastTimer = 0;
   function toast(msg) {
@@ -1125,12 +1763,33 @@
     });
     $('drReset').addEventListener('click', resetDemo);
 
+    // 로그인 · 로그인 모달
+    $('authBtn').addEventListener('click', function () { openLoginModal({ gate: false }); });
+    $('authLogout').addEventListener('click', doLogout);
+    $('lmClose').addEventListener('click', function () { closeLoginModal(false); });
+    $('lmBackdrop').addEventListener('click', function () { closeLoginModal(false); });
+    $('lmTabIn').addEventListener('click', function () { setLoginMode('in'); clearLoginMsg(); if (loginMode === 'in' && sb) $('lmEmail').focus(); });
+    $('lmTabUp').addEventListener('click', function () { setLoginMode('up'); clearLoginMsg(); if (sb) $('lmNick').focus(); });
+    $('lmForm').addEventListener('submit', submitLogin);
+    $('lmTemp').addEventListener('click', function () {
+      var fn = pendingGate;
+      pendingGate = null;
+      closeLoginModal(true);
+      if (fn) fn();
+    });
+
+    // 하단 시트 탭(신호 정보 / 보정 기록)
+    $('tabInfo').addEventListener('click', function () { setSheetTab('info'); });
+    $('tabHistory').addEventListener('click', function () { setSheetTab('history'); });
+    $('histList').addEventListener('click', onHistoryClick);
+
     // 오류 재시도
     $('mapErrorRetry').addEventListener('click', function () { location.reload(); });
 
     // 키보드
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
+      if ($('loginModal') && !$('loginModal').hidden) { closeLoginModal(false); return; }
       if (focusOpen) closeFocus();
       else if (drawerOpen) closeDrawer();
       else if (sheetOpen) closeSheet();
@@ -1154,6 +1813,9 @@
   /* ─────────── 부팅 ─────────── */
   function boot() {
     bindUI();
+    initCloud();
+    updateAuthUI();
+    updateDrawerAuthHint();
     updateTopVar();
     $('vibeToggle').setAttribute('aria-checked', vibeOn ? 'true' : 'false');
     var sdkTimeout = setTimeout(function () {
@@ -1172,6 +1834,7 @@
         $('vibeToggle').setAttribute('aria-checked', vibeOn ? 'true' : 'false');
         updateTopVar();
         initMap();
+        cloudStart();
       })
       .catch(function () {
         clearTimeout(sdkTimeout);

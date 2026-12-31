@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
-<meta name="description" content="전주 에코시티 공식 횡단보도·신호등 데이터(2021)와 OSM 보완 지점을 카카오맵 위에서 보여 주는 보행신호 타이머. 신호 초는 예시값이며 직접 실측해 보정할 수 있습니다.">
+<meta name="description" content="전주 에코시티 공식 횡단보도·신호등 데이터(2021)와 OSM 보완 지점을 카카오맵 위에서 보여 주는 보행신호 타이머. 신호 초는 예시값이며 직접 실측해 보정하고, 로그인하면 이웃과 실시간으로 함께 맞출 수 있습니다.">
+<!-- Supabase 공개 설정 (publishable/anon 키 · 모든 쓰기는 RLS로 보호). 비밀 키는 여기에 넣지 않습니다. -->
+<meta name="supabase-url" content="https://aevucdwmfnqmxzpsnsfa.supabase.co">
+<meta name="supabase-anon-key" content="sb_publishable_qSoPkOU-2WSMagEu2kFi5w_pqMGlw3M">
 <title>에코시티 보행신호 타이머</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -12,11 +15,18 @@
 
 <div id="map" aria-label="에코시티 지도"></div>
 
-<!-- ─────────── 상단 안내 + 필터 칩 ─────────── -->
+<!-- ─────────── 상단 안내 + 로그인 + 필터 칩 ─────────── -->
 <header id="topbar" class="topbar">
-  <div class="notice-pill" role="note" title="에코시티 보행신호 타이머">
-    <span class="np-dot" aria-hidden="true"></span>
-    <span>전북 공식 2021 + OSM 보완 · 신호 초 예시값</span>
+  <div class="topbar-row">
+    <div class="notice-pill" role="note" title="전북 공식 2021 + OSM 보완 · 신호 초 예시값">
+      <span class="np-dot" aria-hidden="true"></span>
+      <span class="np-text">전북 공식 2021 + OSM 보완 · 신호 초 예시값</span>
+    </div>
+    <div class="auth-area" id="authArea">
+      <button type="button" id="authBtn" class="auth-pill" aria-haspopup="dialog" aria-controls="loginModal">로그인</button>
+      <span id="authNick" class="auth-nick" hidden></span>
+      <button type="button" id="authLogout" class="auth-pill auth-logout" hidden>로그아웃</button>
+    </div>
   </div>
   <nav class="chips" id="chips" aria-label="지도 표시 필터">
     <button type="button" class="chip on" data-f="ped" aria-pressed="true" id="chipPed"><i class="sw sw-ped" aria-hidden="true"></i>보행신호 (<span id="cntPed">167</span>)</button>
@@ -78,6 +88,7 @@
           <button type="button" id="drRed" class="qbtn red">지금 빨강 시작</button>
         </div>
         <p class="dr-hint">신호가 바뀌는 순간에 누르면 그 시각을 기준으로 카운트다운이 맞춰지고 <b>실측 완료</b>로 바뀌어요.</p>
+        <p class="dr-auth-hint" id="drAuthHint">로그인하고 맞추면 모두에게 실시간으로 공유돼요.</p>
 
         <div class="dr-sec-t">초 단위 미세 조정</div>
         <div class="nudge-row">
@@ -121,7 +132,7 @@
       </div>
 
       <button type="button" id="drReset" class="dr-reset">예시값 복귀</button>
-      <p class="dr-foot">예시 주기는 실제 신호 주기와 다를 수 있어요. 조정한 값은 이 브라우저(기기)에만 저장됩니다.</p>
+      <p class="dr-foot" id="drFoot">로그인하면 조정한 값이 모두에게 실시간으로 공유되고, 로그아웃 상태에서는 내 폰에만 임시로 저장됩니다.</p>
     </div>
   </div>
 </aside>
@@ -142,53 +153,68 @@
     </div>
   </header>
 
-  <div class="board" id="board" data-stage="green">
-    <div class="sb-left">
-      <div class="sb-stage"><span class="sb-dot" aria-hidden="true"></span><span id="shStage">지금 초록</span></div>
-      <div class="sb-count"><span id="shCount">18</span><small>초</small></div>
-      <div class="sb-next" id="shNext">다음 초록까지 1:45</div>
-      <div class="sb-sub" id="shSub">빨강까지 0:18 · 초록 30초</div>
-      <div class="sb-soon" id="soonBadge" hidden>곧 초록불!</div>
-    </div>
-    <div class="sb-right" id="shDiagram" aria-hidden="true">
-      <svg class="diag" viewBox="0 0 148 108" role="img" aria-label="미니 횡단보도 신호 그림">
-        <rect x="0" y="0" width="148" height="34" rx="9" fill="#e8eef5"/>
-        <rect x="0" y="74" width="148" height="34" rx="9" fill="#e8eef5"/>
-        <rect x="0" y="34" width="148" height="40" fill="#3a4352"/>
-        <line x1="0" y1="54" x2="148" y2="54" stroke="#f8fafc" stroke-width="2" stroke-dasharray="11 10" opacity=".45"/>
-        <g fill="#ffffff">
-          <rect x="48" y="36.6" width="7" height="34.8" rx="1.6"/>
-          <rect x="59" y="36.6" width="7" height="34.8" rx="1.6"/>
-          <rect x="70" y="36.6" width="7" height="34.8" rx="1.6"/>
-          <rect x="81" y="36.6" width="7" height="34.8" rx="1.6"/>
-          <rect x="92" y="36.6" width="7" height="34.8" rx="1.6"/>
-          <rect x="103" y="36.6" width="7" height="34.8" rx="1.6"/>
-        </g>
-        <g>
-          <rect x="9" y="7" width="21" height="54" rx="8" fill="#1f2937"/>
-          <rect x="16.5" y="61" width="6" height="16" fill="#1f2937"/>
-          <circle class="lamp lamp-r" cx="19.5" cy="19.5" r="5.2"/>
-          <circle class="lamp lamp-y" cx="19.5" cy="34" r="5.2"/>
-          <circle class="lamp lamp-g" cx="19.5" cy="48.5" r="5.2"/>
-        </g>
-        <g transform="translate(52 88) scale(1.02)">
-          <g class="diag-walk">
-            <circle cx="0" cy="-13" r="2.7" fill="#0f172a"/>
-            <path d="M0 -9.6 L-1.5 -2.8 L-4.6 4.2 M-1.5 -2.8 L1.6 3.8 M0 -7 L3.4 -4.4 M-0.8 -7 L-3.4 -5" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-          </g>
-        </g>
-      </svg>
-    </div>
+  <div class="sheet-tabs" role="tablist" aria-label="하단 패널 보기">
+    <button type="button" id="tabInfo" class="stab on" role="tab" aria-selected="true" aria-controls="paneInfo">신호 정보</button>
+    <button type="button" id="tabHistory" class="stab" role="tab" aria-selected="false" aria-controls="paneHistory">보정 기록<span class="stab-n" id="histCount"></span></button>
   </div>
 
-  <div class="status-row">
-    <span class="meas-badge demo" id="shBadge">예시값 · 실측 필요</span>
-    <span class="meas-meta" id="shMeta"></span>
-    <button type="button" id="shAdjust" class="link-btn">신호 조정</button>
-  </div>
+  <div class="sheet-body" id="sheetBody">
+    <div id="paneInfo" role="tabpanel" aria-labelledby="tabInfo">
+      <div class="board" id="board" data-stage="green">
+        <div class="sb-left">
+          <div class="sb-stage"><span class="sb-dot" aria-hidden="true"></span><span id="shStage">지금 초록</span></div>
+          <div class="sb-count"><span id="shCount">18</span><small>초</small></div>
+          <div class="sb-next" id="shNext">다음 초록까지 1:45</div>
+          <div class="sb-sub" id="shSub">빨강까지 0:18 · 초록 30초</div>
+          <div class="sb-soon" id="soonBadge" hidden>곧 초록불!</div>
+        </div>
+        <div class="sb-right" id="shDiagram" aria-hidden="true">
+          <svg class="diag" viewBox="0 0 148 108" role="img" aria-label="미니 횡단보도 신호 그림">
+            <rect x="0" y="0" width="148" height="34" rx="9" fill="#e8eef5"/>
+            <rect x="0" y="74" width="148" height="34" rx="9" fill="#e8eef5"/>
+            <rect x="0" y="34" width="148" height="40" fill="#3a4352"/>
+            <line x1="0" y1="54" x2="148" y2="54" stroke="#f8fafc" stroke-width="2" stroke-dasharray="11 10" opacity=".45"/>
+            <g fill="#ffffff">
+              <rect x="48" y="36.6" width="7" height="34.8" rx="1.6"/>
+              <rect x="59" y="36.6" width="7" height="34.8" rx="1.6"/>
+              <rect x="70" y="36.6" width="7" height="34.8" rx="1.6"/>
+              <rect x="81" y="36.6" width="7" height="34.8" rx="1.6"/>
+              <rect x="92" y="36.6" width="7" height="34.8" rx="1.6"/>
+              <rect x="103" y="36.6" width="7" height="34.8" rx="1.6"/>
+            </g>
+            <g>
+              <rect x="9" y="7" width="21" height="54" rx="8" fill="#1f2937"/>
+              <rect x="16.5" y="61" width="6" height="16" fill="#1f2937"/>
+              <circle class="lamp lamp-r" cx="19.5" cy="19.5" r="5.2"/>
+              <circle class="lamp lamp-y" cx="19.5" cy="34" r="5.2"/>
+              <circle class="lamp lamp-g" cx="19.5" cy="48.5" r="5.2"/>
+            </g>
+            <g transform="translate(52 88) scale(1.02)">
+              <g class="diag-walk">
+                <circle cx="0" cy="-13" r="2.7" fill="#0f172a"/>
+                <path d="M0 -9.6 L-1.5 -2.8 L-4.6 4.2 M-1.5 -2.8 L1.6 3.8 M0 -7 L3.4 -4.4 M-0.8 -7 L-3.4 -5" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+              </g>
+            </g>
+          </svg>
+        </div>
+      </div>
 
-  <div class="official" id="shOfficial"></div>
-  <p class="attrib">데이터: 전북특별자치도 횡단보도·신호등 현황(2021-09-30 · 2021-10-30, 공공저작물 출처표시·상업적 이용금지) · OSM 보완 © OpenStreetMap contributors · 지도 © Kakao</p>
+      <div class="status-row">
+        <span class="meas-badge demo" id="shBadge">예시값 · 실측 필요</span>
+        <span class="meas-meta" id="shMeta"></span>
+        <button type="button" id="shAdjust" class="link-btn">신호 조정</button>
+      </div>
+
+      <div class="official" id="shOfficial"></div>
+      <p class="attrib">데이터: 전북특별자치도 횡단보도·신호등 현황(2021-09-30 · 2021-10-30, 공공저작물 출처표시·상업적 이용금지) · OSM 보완 © OpenStreetMap contributors · 지도 © Kakao</p>
+    </div>
+
+    <div id="paneHistory" role="tabpanel" aria-labelledby="tabHistory" hidden>
+      <p class="hist-lead">최근 보정 5건 · 누구나 볼 수 있고, 로그인하면 예전 값으로 되돌릴 수 있어요.</p>
+      <div id="histList" class="hist-list"></div>
+      <p class="hist-note" id="histNote"></p>
+    </div>
+  </div>
 </section>
 
 <!-- ─────────── 크게 보기 집중 카드 ─────────── -->
@@ -206,6 +232,56 @@
   </div>
 </div>
 
+<!-- ─────────── 로그인 · 회원가입 모달 ─────────── -->
+<div id="loginModal" class="lm" role="dialog" aria-modal="true" aria-labelledby="lmTitle" hidden>
+  <div class="lm-backdrop" id="lmBackdrop"></div>
+  <div class="lm-card" role="document">
+    <button type="button" id="lmClose" class="lm-close" aria-label="로그인 창 닫기">✕</button>
+    <div class="lm-head">
+      <div class="lm-logo" aria-hidden="true">🚦</div>
+      <h2 id="lmTitle">로그인</h2>
+      <p id="lmSub">로그인하면 실측한 신호 시간이 모두에게 실시간으로 공유돼요.</p>
+    </div>
+
+    <div id="lmGate" class="lm-gate" hidden>
+      <b>신호 시간을 맞추려면 로그인이 필요해요</b>
+      <span>둘러보기·타이머·즐겨찾기·기록 보기는 로그인 없이도 자유예요.</span>
+    </div>
+
+    <div id="lmOffline" class="lm-offline" hidden>
+      <b>아직 클라우드 로그인이 설정되지 않았어요</b>
+      <span>지금은 내 폰에만 임시로 저장할 수 있어요. 관리자가 Supabase를 연결하면 로그인과 실시간 공유가 켜져요.</span>
+    </div>
+
+    <div class="lm-tabs" role="tablist" aria-label="로그인 또는 회원가입">
+      <button type="button" id="lmTabIn" class="lm-tab on" role="tab" aria-selected="true" aria-controls="lmForm">로그인</button>
+      <button type="button" id="lmTabUp" class="lm-tab" role="tab" aria-selected="false" aria-controls="lmForm">회원가입</button>
+    </div>
+
+    <form id="lmForm" novalidate autocomplete="on">
+      <label class="lm-field" id="lmNickField" hidden>
+        <span class="lm-lab">닉네임 <small>다른 사용자에게 보이는 이름</small></span>
+        <input id="lmNick" name="nickname" type="text" maxlength="12" autocomplete="nickname" placeholder="예: 세병공원산책러" enterkeyhint="next">
+      </label>
+      <label class="lm-field">
+        <span class="lm-lab">이메일</span>
+        <input id="lmEmail" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" enterkeyhint="next">
+      </label>
+      <label class="lm-field">
+        <span class="lm-lab">비밀번호 <small id="lmPwHint">6자 이상</small></span>
+        <input id="lmPw" name="password" type="password" autocomplete="current-password" placeholder="••••••••" enterkeyhint="done">
+      </label>
+      <p id="lmMsg" class="lm-msg" role="alert" aria-live="polite" hidden></p>
+      <button type="submit" id="lmSubmit" class="lm-submit">로그인</button>
+    </form>
+
+    <div class="lm-sep" id="lmSep"><span>또는</span></div>
+    <button type="button" id="lmTemp" class="lm-temp" hidden>내 폰에만 임시로 테스트</button>
+
+    <p class="lm-privacy">🔒 이메일은 로그인에만 쓰이고 <b>다른 사용자에게 절대 보이지 않아요.</b> 다른 사용자에게는 고른 <b>닉네임</b>만 보여요. 비밀번호는 우리 서버에 저장되지 않고 Supabase 인증으로만 처리됩니다.</p>
+  </div>
+</div>
+
 <!-- ─────────── 토스트 · 로딩 · 오류 ─────────── -->
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
@@ -220,6 +296,8 @@
 </div>
 
 <script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=__KAKAO_JS_KEY__&libraries=clusterer&autoload=false"></script>
+<!-- supabase-js v2.121.0 (vendor/supabase.min.js와 동일 파일) — Pages 빌드가 vendor/를 복사하지 않아 고정 CDN에서 로드 -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
