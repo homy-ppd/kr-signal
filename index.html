@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="전주 에코시티 공식 횡단보도·신호등 데이터(2021)와 OSM 보완 지점을 카카오맵 위에서 보여 주는 보행신호 타이머. 신호 초는 예시값이며 직접 실측해 보정할 수 있습니다.">
+<title>에코시티 보행신호 타이머</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div id="map" aria-label="에코시티 지도"></div>
+
+<!-- ─────────── 상단 안내 + 필터 칩 ─────────── -->
+<header id="topbar" class="topbar">
+  <div class="notice-pill" role="note" title="에코시티 보행신호 타이머">
+    <span class="np-dot" aria-hidden="true"></span>
+    <span>전북 공식 2021 + OSM 보완 · 신호 초 예시값</span>
+  </div>
+  <nav class="chips" id="chips" aria-label="지도 표시 필터">
+    <button type="button" class="chip on" data-f="ped" aria-pressed="true" id="chipPed"><i class="sw sw-ped" aria-hidden="true"></i>보행신호 (<span id="cntPed">167</span>)</button>
+    <button type="button" class="chip on" data-f="sig" aria-pressed="true" id="chipSig"><i class="sw sw-sig" aria-hidden="true"></i>신호등 그룹 (<span id="cntSig">66</span>)</button>
+    <button type="button" class="chip on" data-f="osm" aria-pressed="true" id="chipOsm"><i class="sw sw-osm" aria-hidden="true"></i>신설 보완 (OSM <span id="cntOsm">10</span>)</button>
+    <button type="button" class="chip" data-f="nosig" aria-pressed="false" id="chipNosig"><i class="sw sw-nosig" aria-hidden="true"></i>무신호 횡단 (<span id="cntNosig">389</span>)</button>
+    <button type="button" class="chip act" id="chipNear" aria-label="가까운 곳 찾기"><i class="ic" aria-hidden="true">◎</i>가까운 곳</button>
+    <button type="button" class="chip act" id="chipFav" aria-pressed="false" aria-label="즐겨찾기만 보기"><i class="ic star" aria-hidden="true">★</i>즐겨찾기<span id="favCnt"></span></button>
+  </nav>
+</header>
+
+<!-- ─────────── 지도 조작 버튼 ─────────── -->
+<div id="mapCtrls" class="map-ctrls" role="group" aria-label="지도 조작">
+  <div class="mc-group">
+    <button type="button" id="zoomIn" class="mc-btn" aria-label="확대" title="확대">＋</button>
+    <button type="button" id="zoomOut" class="mc-btn" aria-label="축소" title="축소">－</button>
+  </div>
+  <button type="button" id="mapTypeBtn" class="mc-btn mc-wide" aria-pressed="false" aria-label="일반 지도와 스카이뷰 전환" title="일반 ↔ 스카이뷰">일반</button>
+  <button type="button" id="locBtn" class="mc-btn mc-wide" aria-pressed="false" aria-label="내 위치 따라가기" title="내 위치">내 위치</button>
+</div>
+
+<!-- ─────────── 오른쪽 가장자리: 신호 조정 탭 + 드로어 ─────────── -->
+<button type="button" id="drawerTab" class="drawer-tab" aria-controls="drawer" aria-expanded="false" aria-label="신호 조정 열기">
+  <span class="dt-ico" aria-hidden="true">⚙</span>
+  <span class="dt-txt">신호 조정</span>
+</button>
+<div id="drawerBackdrop" class="drawer-backdrop" aria-hidden="true"></div>
+<aside id="drawer" class="drawer" role="dialog" aria-modal="false" aria-label="신호 조정" aria-hidden="true">
+  <header class="dr-head">
+    <div class="dr-head-txt">
+      <b>신호 조정</b>
+      <span id="drTarget">선택한 신호 없음</span>
+    </div>
+    <button type="button" id="drClose" class="icon-btn" aria-label="신호 조정 닫기">✕</button>
+  </header>
+  <div class="dr-body">
+    <div id="drEmpty" class="dr-empty">
+      <p class="dr-empty-t">아직 선택한 신호가 없어요.</p>
+      <p>지도에서 마커를 누르면 여기에서 바로 시간을 맞출 수 있어요.</p>
+    </div>
+    <div id="drContent" hidden>
+      <div class="dr-state-card">
+        <div class="dr-state" id="drState" data-stage="green">지금 초록 · 30초</div>
+        <div class="dr-next" id="drNext">다음 초록까지 1:15</div>
+        <div class="dr-badge-row">
+          <span class="meas-badge demo" id="drBadge">예시값 · 실측 필요</span>
+          <span class="meas-meta" id="drMeta"></span>
+        </div>
+      </div>
+
+      <div id="drNoTimer" class="dr-notimer" hidden>
+        보행신호가 없는 지점이라 시간을 맞출 대상이 아니에요. 공식 데이터만 보여 줍니다.
+      </div>
+
+      <div class="dr-timer">
+        <div class="dr-sec-t">1탭으로 지금 신호에 맞추기</div>
+        <div class="dr-quick">
+          <button type="button" id="drGreen" class="qbtn green">지금 초록 시작</button>
+          <button type="button" id="drRed" class="qbtn red">지금 빨강 시작</button>
+        </div>
+        <p class="dr-hint">신호가 바뀌는 순간에 누르면 그 시각을 기준으로 카운트다운이 맞춰지고 <b>실측 완료</b>로 바뀌어요.</p>
+
+        <div class="dr-sec-t">초 단위 미세 조정</div>
+        <div class="nudge-row">
+          <div class="nudge-lab">초록 시간 <b id="drGreenV">30초</b></div>
+          <div class="nudge-btns">
+            <button type="button" class="nbtn" data-k="green" data-d="-5" aria-label="초록 시간 5초 줄이기">−5</button>
+            <button type="button" class="nbtn" data-k="green" data-d="-1" aria-label="초록 시간 1초 줄이기">−1</button>
+            <button type="button" class="nbtn" data-k="green" data-d="1" aria-label="초록 시간 1초 늘리기">+1</button>
+            <button type="button" class="nbtn" data-k="green" data-d="5" aria-label="초록 시간 5초 늘리기">+5</button>
+          </div>
+        </div>
+        <div class="nudge-row">
+          <div class="nudge-lab">빨강 시간 <b id="drRedV">75초</b></div>
+          <div class="nudge-btns">
+            <button type="button" class="nbtn" data-k="red" data-d="-5" aria-label="빨강 시간 5초 줄이기">−5</button>
+            <button type="button" class="nbtn" data-k="red" data-d="-1" aria-label="빨강 시간 1초 줄이기">−1</button>
+            <button type="button" class="nbtn" data-k="red" data-d="1" aria-label="빨강 시간 1초 늘리기">+1</button>
+            <button type="button" class="nbtn" data-k="red" data-d="5" aria-label="빨강 시간 5초 늘리기">+5</button>
+          </div>
+        </div>
+
+        <div class="dr-sec-t">스톱워치 · 주기 실측</div>
+        <div class="sw-box">
+          <div class="sw-time" id="swTime">0.0초</div>
+          <div class="sw-note" id="swNote">초록이 켜지는 순간 ‘스톱워치 시작’ → 빨강으로 바뀌면 ‘초록 끝’ → 다시 초록이 켜지면 ‘주기 적용’. 잰 값이 이 신호의 초록·빨강 시간이 돼요.</div>
+          <div class="sw-btns">
+            <button type="button" id="swStart" class="sbtn main">스톱워치 시작</button>
+            <button type="button" id="swLap" class="sbtn" disabled>초록 끝</button>
+            <button type="button" id="swApply" class="sbtn apply" disabled>주기 적용</button>
+            <button type="button" id="swReset" class="sbtn ghost" disabled>초기화</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dr-vibe">
+        <div class="dr-vibe-txt">
+          <b>초록 5초 전 진동</b>
+          <small>선택한 신호가 초록으로 바뀌기 5초 전에 진동과 화면 배지로 알려 줘요. (진동을 지원하지 않는 기기는 배지만)</small>
+        </div>
+        <button type="button" id="vibeToggle" class="switch" role="switch" aria-checked="false" aria-label="초록 5초 전 진동 알림"></button>
+      </div>
+
+      <button type="button" id="drReset" class="dr-reset">예시값 복귀</button>
+      <p class="dr-foot">예시 주기는 실제 신호 주기와 다를 수 있어요. 조정한 값은 이 브라우저(기기)에만 저장됩니다.</p>
+    </div>
+  </div>
+</aside>
+
+<!-- ─────────── 하단 신호 패널 (Bottom Sheet) ─────────── -->
+<section id="sheet" class="sheet" role="dialog" aria-modal="false" aria-labelledby="shTitle" aria-hidden="true">
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <header class="sheet-head">
+    <div class="sh-title">
+      <span class="kind-badge" id="shKind">보행신호 횡단보도</span>
+      <h2 id="shTitle">과학로</h2>
+      <p class="sh-jibun"><span id="shJibun"></span><span id="shDist" class="sh-dist"></span></p>
+    </div>
+    <div class="sh-actions">
+      <button type="button" id="shFocus" class="btn-focus">크게 보기</button>
+      <button type="button" id="shFav" class="icon-btn star" aria-label="즐겨찾기 추가" aria-pressed="false">☆</button>
+      <button type="button" id="shClose" class="icon-btn" aria-label="패널 닫기">✕</button>
+    </div>
+  </header>
+
+  <div class="board" id="board" data-stage="green">
+    <div class="sb-left">
+      <div class="sb-stage"><span class="sb-dot" aria-hidden="true"></span><span id="shStage">지금 초록</span></div>
+      <div class="sb-count"><span id="shCount">18</span><small>초</small></div>
+      <div class="sb-next" id="shNext">다음 초록까지 1:45</div>
+      <div class="sb-sub" id="shSub">빨강까지 0:18 · 초록 30초</div>
+      <div class="sb-soon" id="soonBadge" hidden>곧 초록불!</div>
+    </div>
+    <div class="sb-right" id="shDiagram" aria-hidden="true">
+      <svg class="diag" viewBox="0 0 148 108" role="img" aria-label="미니 횡단보도 신호 그림">
+        <rect x="0" y="0" width="148" height="34" rx="9" fill="#e8eef5"/>
+        <rect x="0" y="74" width="148" height="34" rx="9" fill="#e8eef5"/>
+        <rect x="0" y="34" width="148" height="40" fill="#3a4352"/>
+        <line x1="0" y1="54" x2="148" y2="54" stroke="#f8fafc" stroke-width="2" stroke-dasharray="11 10" opacity=".45"/>
+        <g fill="#ffffff">
+          <rect x="48" y="36.6" width="7" height="34.8" rx="1.6"/>
+          <rect x="59" y="36.6" width="7" height="34.8" rx="1.6"/>
+          <rect x="70" y="36.6" width="7" height="34.8" rx="1.6"/>
+          <rect x="81" y="36.6" width="7" height="34.8" rx="1.6"/>
+          <rect x="92" y="36.6" width="7" height="34.8" rx="1.6"/>
+          <rect x="103" y="36.6" width="7" height="34.8" rx="1.6"/>
+        </g>
+        <g>
+          <rect x="9" y="7" width="21" height="54" rx="8" fill="#1f2937"/>
+          <rect x="16.5" y="61" width="6" height="16" fill="#1f2937"/>
+          <circle class="lamp lamp-r" cx="19.5" cy="19.5" r="5.2"/>
+          <circle class="lamp lamp-y" cx="19.5" cy="34" r="5.2"/>
+          <circle class="lamp lamp-g" cx="19.5" cy="48.5" r="5.2"/>
+        </g>
+        <g transform="translate(52 88) scale(1.02)">
+          <g class="diag-walk">
+            <circle cx="0" cy="-13" r="2.7" fill="#0f172a"/>
+            <path d="M0 -9.6 L-1.5 -2.8 L-4.6 4.2 M-1.5 -2.8 L1.6 3.8 M0 -7 L3.4 -4.4 M-0.8 -7 L-3.4 -5" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </g>
+      </svg>
+    </div>
+  </div>
+
+  <div class="status-row">
+    <span class="meas-badge demo" id="shBadge">예시값 · 실측 필요</span>
+    <span class="meas-meta" id="shMeta"></span>
+    <button type="button" id="shAdjust" class="link-btn">신호 조정</button>
+  </div>
+
+  <div class="official" id="shOfficial"></div>
+  <p class="attrib">데이터: 전북특별자치도 횡단보도·신호등 현황(2021-09-30 · 2021-10-30, 공공저작물 출처표시·상업적 이용금지) · OSM 보완 © OpenStreetMap contributors · 지도 © Kakao</p>
+</section>
+
+<!-- ─────────── 크게 보기 집중 카드 ─────────── -->
+<div id="focus" class="focus" role="dialog" aria-modal="true" aria-labelledby="fcTitle" hidden>
+  <div class="focus-card" id="focusCard" data-stage="green">
+    <button type="button" id="fcClose" class="fc-close" aria-label="크게 보기 닫기">✕</button>
+    <div class="fc-kind" id="fcKind">보행신호 횡단보도</div>
+    <h2 class="fc-title" id="fcTitle">과학로</h2>
+    <div class="fc-stage"><span class="fc-dot" aria-hidden="true"></span><span id="fcStageTxt">지금 초록</span></div>
+    <div class="fc-count"><span id="fcNum">18</span><small>초</small></div>
+    <div class="fc-next" id="fcNext">다음 초록까지 1:45</div>
+    <div class="fc-soon" id="fcSoon" hidden>곧 초록불!</div>
+    <div class="fc-badge-row"><span class="meas-badge demo" id="fcBadge">예시값 · 실측 필요</span></div>
+    <div class="fc-calib" id="fcCalib">보정: 미실측 (예시 주기)</div>
+  </div>
+</div>
+
+<!-- ─────────── 토스트 · 로딩 · 오류 ─────────── -->
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<div id="boot" class="boot">
+  <div class="boot-inner"><span class="spinner" aria-hidden="true"></span><span>지도를 불러오는 중…</span></div>
+</div>
+
+<div id="mapError" class="map-error" role="alert" hidden>
+  <div class="me-ico" aria-hidden="true">🗺️</div>
+  <p id="mapErrorMsg">지도를 불러오지 못했어요.</p>
+  <button type="button" id="mapErrorRetry" class="btn-retry">새로고침</button>
+</div>
+
+<script src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=__KAKAO_JS_KEY__&libraries=clusterer&autoload=false"></script>
+<script src="app.js"></script>
+</body>
+</html>
