@@ -32,6 +32,7 @@ jobs:
       - name: Build static site and inject Kakao JS key
         env:
           KAKAO_JS_KEY: ${{ secrets.KAKAO_JS_KEY || vars.KAKAO_JS_KEY || inputs.kakao_js_key }}
+          LIVE_API_BASE: ${{ vars.LIVE_API_BASE || secrets.LIVE_API_BASE || '' }}
         run: |
           set -euo pipefail
           if [ -z "${KAKAO_JS_KEY:-}" ]; then
@@ -54,7 +55,17 @@ jobs:
             echo "::error::placeholder is still present after injection"
             exit 1
           fi
-          echo "Injected Kakao JS key into _site/index.html ($(wc -c < _site/index.html) bytes)."
+          # 실시간 차량신호 Worker URL: 저장소 Variable `LIVE_API_BASE` 가 있으면 주입, 없으면 비워서(레이어 끔) 배포
+          if [ -n "${LIVE_API_BASE:-}" ]; then
+            if [[ ! "$LIVE_API_BASE" =~ ^https://[A-Za-z0-9.-]+\.workers\.dev$ ]]; then
+              echo "::error::LIVE_API_BASE must look like https://kr-signal-live-proxy.<subdomain>.workers.dev"
+              exit 1
+            fi
+            sed -i "s|__LIVE_API_BASE__|${LIVE_API_BASE}|g" _site/index.html
+          else
+            sed -i "s|__LIVE_API_BASE__||g" _site/index.html
+          fi
+          echo "Injected Kakao JS key into _site/index.html ($(wc -c < _site/index.html) bytes); LIVE_API_BASE=${LIVE_API_BASE:+set}"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

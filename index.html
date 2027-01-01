@@ -9,6 +9,8 @@
 <meta name="supabase-url" content="https://aevucdwmfnqmxzpsnsfa.supabase.co">
 <meta name="supabase-anon-key" content="sb_publishable_qSoPkOU-2WSMagEu2kFi5w_pqMGlw3M">
 <meta name="kakao-js-key" content="__KAKAO_JS_KEY__">
+<!-- 실시간 차량신호 Worker URL (배포 후 주입). 비어 있거나 __LIVE_API_BASE__ 이면 실시간 레이어를 켜지 않습니다. -->
+<meta name="live-api-base" content="__LIVE_API_BASE__">
 <title>초록불 지도 — 전국 보행신호 지도</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='18' y='4' width='28' height='56' rx='12' fill='%230f172a'/%3E%3Ccircle cx='32' cy='19' r='7' fill='%23f87171'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23fbbf24'/%3E%3Ccircle cx='32' cy='45' r='7' fill='%2303C75A'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
@@ -70,6 +72,7 @@
         <button type="button" class="chip on" data-f="ped" aria-pressed="true">보행신호</button>
         <button type="button" class="chip on" data-f="sig" aria-pressed="true">신호등</button>
         <button type="button" class="chip" data-f="live" aria-pressed="false">실시간 연동</button>
+        <button type="button" class="chip" data-f="pedlive" aria-pressed="false">서울 보행신호</button>
         <button type="button" class="chip" data-f="nosig" aria-pressed="false">무신호</button>
       </div>
       <span class="chip-sep" aria-hidden="true"></span>
@@ -84,18 +87,19 @@
     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.8"/><path d="M12 10.6v5"/><circle cx="12" cy="7.7" r="1" fill="currentColor" stroke="none"/></svg>
   </span>
   <div class="lb-txt">
-    <b>실시간 연동 준비 중</b>
-    <span>울산 남구 예시 1곳 · 실제 API 아님</span>
+    <b id="liveBannerTitle">실시간 연동 준비 중</b>
+    <span id="liveBannerText">울산 남구 예시 1곳 · 실제 API 아님</span>
   </div>
   <button type="button" id="liveBannerClose" class="lb-close" aria-label="안내 닫기">
     <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
   </button>
 </div>
 
-<!-- ─────────── 왼쪽 미니 HUD: 가장 가까운 보행신호 남은 초 ─────────── -->
-<button type="button" id="signalHud" class="signal-hud" hidden aria-label="가장 가까운 보행신호 상태 · 탭하면 상세 열기" title="가장 가까운 보행신호 · 탭하면 상세 열기">
+<!-- ─────────── 왼쪽 미니 HUD: 가장 가까운 신호 남은 초 (보행자 아이콘 / 차량신호는 신호등 아이콘) ─────────── -->
+<button type="button" id="signalHud" class="signal-hud" data-kind="ped" hidden aria-label="가장 가까운 보행신호 상태 · 탭하면 상세 열기" title="가장 가까운 보행신호 · 탭하면 상세 열기">
   <span class="hud-ico" aria-hidden="true">
-    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4.6" r="1.9" fill="currentColor" stroke="none"/><path d="M12.6 8.3 11.4 14l-2.9 5.2M11.4 14l3.8 4.6M12.2 10.2l3.6 2.4M11.8 10.2l-3.4 2.1"/></svg>
+    <svg class="hud-ico-ped" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4.6" r="1.9" fill="currentColor" stroke="none"/><path d="M12.6 8.3 11.4 14l-2.9 5.2M11.4 14l3.8 4.6M12.2 10.2l3.6 2.4M11.8 10.2l-3.4 2.1"/></svg>
+    <svg class="hud-ico-veh" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7.2" y="2.6" width="9.6" height="17.2" rx="3.4"/><circle cx="12" cy="7" r="1.9" fill="#FF8A8A" stroke="none"/><circle cx="12" cy="11.8" r="1.9" fill="currentColor" opacity=".45" stroke="none"/><circle cx="12" cy="16.6" r="1.9" fill="#8AF0B8" stroke="none"/><path d="M12 19.8v1.8M9.4 21.6h5.2"/></svg>
   </span>
   <span class="hud-count"><b id="hudCount">--</b><small>초</small></span>
   <span class="hud-state" id="hudState">예시</span>
@@ -260,6 +264,7 @@
       <div class="sec-head"><b>실측 현황</b><span id="nationMeasSub"></span></div>
       <div id="nationMeas" class="stat-row"></div>
       <div id="nationLiveCard" class="live-card" hidden></div>
+      <div id="nationPedCard" class="live-card ped" hidden></div>
       <div id="nationActs" class="mini-list"></div>
     </div>
   </div>
@@ -343,6 +348,9 @@
             </svg>
           </div>
         </div>
+
+        <!-- 실시간 차량신호: 방향별 직진·좌회전 남은 초 (보행신호 아님) -->
+        <div id="shLiveDirs" class="live-dirs" hidden></div>
 
         <div id="shLockNote" class="lock-note" hidden></div>
         <p class="sh-source-line" id="shSourceLine"></p>
