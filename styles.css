@@ -512,6 +512,8 @@ body.sheet-dragging .sheet { transition: none; }
 .board[data-stage="demo"][data-phase="red"] { --c: var(--red-deep); }
 .board[data-stage="demo"][data-phase="green"] { --c: var(--ink-2); }
 .board.stale { opacity: .82; }
+/* 차량신호(보행신호 아님)는 횡단보도 보행자 그림을 숨긴다 */
+.board.vehicle .sb-right { display: none; }
 .sb-left { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; }
 .sb-stage { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 8px; border-radius: 999px; background: var(--c); color: #fff; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .sb-stage .sb-dot { width: 5px; height: 5px; border-radius: 50%; background: #fff; }
@@ -548,6 +550,26 @@ body.sheet-dragging .sheet { transition: none; }
 .lock-note.live-note { background: var(--accent-soft); color: var(--accent-ink); }
 .lock-note.live-note b { color: var(--accent-ink); }
 .sh-source-line { margin: 8px 0 0; font-size: 10.5px; color: var(--subtle); font-weight: 400; }
+
+/* 실시간 차량신호: 방향별 직진·좌회전 남은 초 (참고용 · 보행신호 아님) */
+.live-dirs { margin-top: 10px; padding: 12px; border-radius: 14px; background: var(--surface-2); border: 0.5px solid rgba(0, 0, 0, .05); }
+.live-dirs.stale { opacity: .78; }
+.live-dirs-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.live-dirs-head b { font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.live-dirs-head span { font-size: 10.5px; color: var(--muted); font-weight: 400; }
+.ld-grid { display: flex; flex-direction: column; gap: 6px; }
+.ld-row { display: flex; align-items: center; gap: 8px; }
+.ld-dir { flex: 0 0 34px; font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.ld-moves { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; min-width: 0; }
+.ld-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; background: #fff; color: var(--ink-2); border: 0.5px solid rgba(0, 0, 0, .06); }
+.ld-chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+.ld-chip.go { color: var(--accent-ink); background: var(--accent-soft); }
+.ld-chip.go i { background: #03C75A; }
+.ld-chip.clear { color: #9A3412; background: #FFF3E0; }
+.ld-chip.clear i { background: #F59E0B; }
+.ld-chip.stop { color: var(--ink-3); }
+.ld-chip.stop i { background: #EF4444; }
+.live-dirs-foot { margin-top: 8px; font-size: 10.5px; color: var(--muted); line-height: 1.45; }
 
 .official { margin-top: 12px; border-top: 0.5px solid var(--line); padding-top: 11px; }
 .off-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
