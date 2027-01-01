@@ -1,0 +1,33 @@
+{
+  "name": "초록불 지도",
+  "short_name": "초록불 지도",
+  "description": "전국 횡단보도·신호등 공공데이터와 주민 실측으로 보행신호를 알려 주는 전국 보행신호 지도",
+  "lang": "ko",
+  "dir": "ltr",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#03C75A",
+  "background_color": "#FFFFFF",
+  "start_url": "https://homy-ppd.github.io/kr-signal/",
+  "scope": "https://homy-ppd.github.io/kr-signal/",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
