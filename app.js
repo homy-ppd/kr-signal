@@ -33,7 +33,8 @@
   var LOCK_DEMO_FRESH_MS = 9000;  // 데모 신호의 마지막 수신 시각(로드 시점 기준)
   var LS = {
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
-    act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_', meta: 'kr_sigmeta'
+    act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_', meta: 'kr_sigmeta',
+    posProp: 'kr_pos_prop'
   };
   var VIS = { live: '#03C75A', stale: '#F59E0B', measured: '#03C75A', example: '#8B95A1', nosig: '#C4CCD4', demo: '#4E5968' };
 
@@ -152,7 +153,21 @@
   var focusCode = null;             // 검색·칩으로 고른 지역(드래그 전까지 그 지역만)
   var markers = {};                 // active id -> marker (호환용)
   var imgCache = {};
-  var filt = { ped: true, sig: true, live: false, pedlive: false, nosig: false };   // 실시간 연동은 기본 미선택(실제 연동 전이므로)
+  /* 1차 필터 칩(단일 선택): 전체 · 신호 있음 · 실시간 · 확인 전.
+     내부 레이어 키(ped·sig·nosig·live·pedlive)는 그대로 두고, 칩 선택에 따라 조합만 맞춘다. */
+  var FILTER_SETS = {
+    all:     { ped: true,  sig: true,  nosig: true,  live: true,  pedlive: true },
+    signals: { ped: true,  sig: true,  nosig: false, live: false, pedlive: false },
+    live:    { ped: false, sig: false, nosig: false, live: true,  pedlive: true },
+    check:   { ped: false, sig: false, nosig: true,  live: false, pedlive: false }
+  };
+  var FILTER_LABELS = { all: '전체', signals: '신호 있음', live: '실시간', check: '확인 전' };
+  var filterKey = 'signals';
+  var filt = { ped: true, sig: true, live: false, pedlive: false, nosig: false };
+  var autoDemoFilter = false, autoDemoPrevKey = 'signals';   // 울산 연동 예시 지역 자동 전환 기억
+  /* 위치 수정 제안(관리자 확인 대기 · 내 화면 미리보기) 상태 */
+  var POS_MAX_MOVE_M = 500;
+  var posMode = null, posOrigOv = null, posPinOv = null, posLine = null, posPrevOv = null, posSubmitting = false, posPinDrag = null;
   var favOnly = false;
   var favs = {};
   var profile = { nick: '', named: false };
@@ -913,6 +928,7 @@
         (function (item) {
           kakao.maps.event.addListener(m, 'click', function () {
             if (Date.now() - lastDragEndAt < 350) return;
+            if (posMode) { posSetPoint(item.lat, item.lon); return; }   // 핀 옮기기 중에는 마커를 눌러도 선택 대신 그 위치로 핀 이동
             lastMarkerClickAt = Date.now();
             selectItem(item.id, { pan: true });
           });
@@ -1045,13 +1061,58 @@
     var chips = document.querySelectorAll('#chips .chip[data-f]');
     for (var i = 0; i < chips.length; i++) {
       var f = chips[i].getAttribute('data-f');
-      var on = !!filt[f];
+      var on = f === filterKey;
       chips[i].classList.toggle('on', on);
       chips[i].setAttribute('aria-pressed', on ? 'true' : 'false');
     }
     var n = Object.keys(favs).length;
     var savedN = $('btabSavedN');
     if (savedN) { savedN.hidden = !n; setText(savedN, n > 99 ? '99+' : String(n)); }
+  }
+  function applyFilterKey(key) {
+    if (!FILTER_SETS[key]) key = 'signals';
+    filterKey = key;
+    var s = FILTER_SETS[key];
+    filt.ped = !!s.ped; filt.sig = !!s.sig; filt.nosig = !!s.nosig; filt.live = !!s.live; filt.pedlive = !!s.pedlive;
+    syncChipUI();
+  }
+  /* 직접 고른 신호(검색·공유 링크)가 현재 필터에 가려지지 않게, 그 신호가 보이는 칩으로 자동 전환 */
+  function ensureLayerVisible(it) {
+    if (!it || !it.layer || !Object.prototype.hasOwnProperty.call(filt, it.layer)) return false;
+    if (filt[it.layer]) return false;
+    var key = (it.layer === 'live' || it.layer === 'pedlive') ? 'live' : (it.layer === 'nosig' ? 'check' : 'signals');
+    autoDemoFilter = false;
+    applyFilterKey(key);
+    if (key === 'live' && LIVE.enabled && !LIVE.started) { try { startLiveLayer(); } catch (e) {} }
+    return true;
+  }
+  function selectFilterChip(f) {
+    if (!FILTER_SETS[f]) return;
+    autoDemoFilter = false;
+    var changed = filterKey !== f;
+    applyFilterKey(f);
+    if (f === 'live') {
+      if (LIVE.enabled) {
+        if (!LIVE.started) startLiveLayer();
+        if (focusCode !== '31140') flyToRegion('31140', { silent: true, keepSeg: true, keepFilter: true });
+        rebuildActiveMarkers();
+        updateNearbyList(); updateSignalHud(); updateLiveBanner();
+        livePollTick(true);
+        toast('실시간 · 서울 보행신호와 울산 차량신호(보행신호 아님) 참고용');
+      } else {
+        if (focusCode !== '31140') flyToRegion('31140', { silent: true, keepSeg: true, keepFilter: true });
+        rebuildActiveMarkers();
+        updateNearbyList(); updateSignalHud(); updateLiveBanner();
+        toast('실시간 연동 준비 중 · 울산 남구 예시 1곳');
+      }
+      return;
+    }
+    if (f === 'all' && LIVE.enabled && !LIVE.started) startLiveLayer();
+    rebuildActiveMarkers();
+    updateNearbyList(); updateSignalHud(); updateLiveBanner();
+    if (!changed) return;
+    if (f === 'check') toast('확인 전 · 공공데이터에 보행신호 정보가 없어 현장 확인이 필요한 지점');
+    else if (f === 'all') toast('전체 표시 · ' + fmtN(activeItems.length) + '곳');
   }
   function syncRegionChipUI() {
     var chips = document.querySelectorAll('#chips .rchip[data-r]');
@@ -1329,9 +1390,14 @@
     clearSelectionForNav();
     clearSignalUrl();
     focusCode = code;
-    // 실시간 연동 칩은 실제 표시 상태와 항상 일치시킨다: 예시 지역에서는 켜짐, 다른 지역에서는 꺼짐
-    var wantLive = !!r.lockedDemo;
-    if (filt.live !== wantLive) { filt.live = wantLive; syncChipUI(); }
+    // 울산 연동 예시 지역은 예시(실시간) 지점이 보이도록 자동으로 칩을 바꿔 둔다(전국으로 돌아오면 되돌림)
+    if (!opts.keepFilter) {
+      if (r.lockedDemo && filterKey !== 'all' && filterKey !== 'live') {
+        autoDemoPrevKey = filterKey; autoDemoFilter = true; applyFilterKey('all');
+      } else if (!r.lockedDemo && autoDemoFilter) {
+        autoDemoFilter = false; applyFilterKey(autoDemoPrevKey || 'signals');
+      }
+    }
     liveBannerHidden = false;
     closeTransient('search');
     if ($('searchInput')) { $('searchInput').value = regionCleanLabel(r); updateSearchClear(); }
@@ -1349,7 +1415,7 @@
     clearSelectionForNav();
     clearSignalUrl();
     focusCode = null;
-    if (filt.live) { filt.live = false; syncChipUI(); }
+    if (autoDemoFilter) { autoDemoFilter = false; applyFilterKey(autoDemoPrevKey || 'signals'); }
     try {
       map.setLevel(KOREA_LEVEL);
       map.setCenter(new kakao.maps.LatLng(KOREA_CENTER.lat, KOREA_CENTER.lon));
@@ -1684,6 +1750,7 @@
           if (locMode !== 'off') dropLocToOff(true);
         });
         kakao.maps.event.addListener(map, 'click', function (e) {
+          if (posMode) { var qll = e && e.latLng; if (qll) posSetPoint(qll.getLat(), qll.getLng()); return; }
           if (GW.pick) { var pll = e && e.latLng; if (pll) gwHandleMapClick(pll.getLat(), pll.getLng()); return; }
           if (Date.now() - lastMarkerClickAt < 350) return;
           if (Date.now() - lastDragEndAt < 300) return;
@@ -1828,6 +1895,7 @@
   }
   function setSheetMode(mode) {
     var prev = sheetMode;
+    if (posMode && mode !== 'detail') closePosPropose(true);
     sheetMode = mode;
     if (prev !== mode) { cmtEdit = null; cmtEditErr = ''; cmtDel = null; commentNotice = ''; }
     var home = $('sheetHome'), saved = $('sheetSaved'), detail = $('sheetDetail'), mine = $('sheetMy'), sub = $('sheetSub'), trips = $('sheetTrips');
@@ -1906,6 +1974,8 @@
   }
   function backToHomeSheet(snap) {
     if (!sheetEl) return;
+    if (posMode) closePosPropose(true);
+    clearPosPreview();
     resetAlert();
     if (selectedId) {
       var old = selectedId;
@@ -1930,6 +2000,8 @@
   }
   function clearSelection() {
     if (!selectedId) return;
+    if (posMode) closePosPropose(true);
+    clearPosPreview();
     resetAlert();
     var old = selectedId;
     selectedId = null;
@@ -1940,6 +2012,7 @@
     updateSignalHud();
   }
   function setTab(tab) {
+    if (posMode && tab !== 'info') closePosPropose(true);
     sheetTab = tab;
     ['info', 'measure', 'comments'].forEach(function (t) {
       var b = $('tab' + t.charAt(0).toUpperCase() + t.slice(1));
@@ -2023,6 +2096,7 @@
     var it = itemById[id];
     if (!it) return false;
     opts = opts || {};
+    if (posMode) closePosPropose(true);   // 다른 신호를 여는 순간 위치 제안 모드는 끝낸다
     /* 검색창에서 코드로 찾은 직후 등: iOS 키보드 닫힘·문서 스크롤 잔상을 먼저 정리한 뒤 시트를 연다 */
     blurInputsAndPinShell();
     if (selectedId && selectedId !== id) { refreshMarkerVisual(selectedId); resetAlert(); }
@@ -2034,6 +2108,7 @@
     setSheetMode('detail');
     setTab('info');
     openSheet(opts.snap || 'mid');
+    syncPosPreview(it);
     updateMarkerStates(true);
     updateSheetLive(Date.now());
     updateAssistCtx();
@@ -2061,9 +2136,9 @@
     if (it.locked) return it.demo ? '연동 예시 신호 · 테스트' : (it.vehicleLive ? '실시간 차량신호 · 참고용' : (it.pedLive ? '실시간 보행신호 · 참고용' : '실시간 연동 신호'));
     var isGapOsm = !!(it.osm && String(it.id || '').indexOf('osm-') === 0);
     if (it.type === 'cw') {
-      if (isGapOsm) return it.layer === 'ped' ? 'OSM 보강 · 보행신호 횡단보도' : 'OSM 보강 · 횡단보도(신호 표기 없음)';
+      if (isGapOsm) return it.layer === 'ped' ? 'OSM 보강 · 보행신호 횡단보도' : 'OSM 보강 · 횡단보도(신호 정보 없음)';
       if (it.osm) return 'OSM 신설 보완 · 횡단보도';
-      return it.layer === 'ped' ? '보행신호 횡단보도' : '무신호 횡단보도';
+      return it.layer === 'ped' ? '보행신호 횡단보도' : '신호 정보 없음(확인 전)';
     }
     if (isGapOsm) return 'OSM 보강 · 신호등 지점';
     if (it.osm) return 'OSM 신설 보완 · 신호등';
@@ -2084,6 +2159,7 @@
     setText($('shJibun'), jibunTxt);
     setText($('shDist'), '');
     updateFavButton(it);
+    renderLocBox(it);
     renderOfficial(it);
     renderLockNote(it);
     updateSourceLine(it);
@@ -2104,7 +2180,7 @@
             ? '서울 T-Data 10381 실시간 보행신호(참고용)라 로그인해도 시간을 맞출 수 없어요. 이 교차로를 보고 있는 동안만 ' + Math.round(SEOUL_PED_POLL_MS / 1000) + '초마다 조회하고, 값이 ' + Math.round(LIVE_STALE_MS / 1000) + '초 넘게 오래되면 배지가 「실시간 보행신호 · 참고용」에서 「연동 지연」으로 바뀝니다.'
             : '공식 실시간 API(' + (it.lockSource || '행안부 15157604') + ')와 연동된 신호라 로그인해도 시간을 맞출 수 없어요. 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 배지가 「실시간 연동」에서 「연동 지연」으로 바뀝니다.'))));
     }
-    // 탭 가능 여부 (무신호 횡단은 보정 대상 아님)
+    // 탭 가능 여부 (신호 정보가 없는 횡단은 보정 대상 아님)
     var tabM = $('tabMeasure');
     tabM.disabled = !it.timer && !isLocked;
     tabM.setAttribute('aria-disabled', tabM.disabled ? 'true' : 'false');
@@ -2162,6 +2238,233 @@
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
     b.setAttribute('aria-label', on ? '즐겨찾기 해제' : '즐겨찾기 추가');
   }
+
+  /* ─────────── 지번 기준 대략 위치 안내 · 위치 수정 제안 ───────────
+     · 공공 표준데이터(sg-·cw-)는 주소(지번) 중심 좌표라 실제 횡단보도와 다를 수 있다.
+     · 25m 이내 OSM 지점 자동 스냅은 0건(공백 보강 OSM이 공식 자료 30m 내 겹치면 제외됨) → 데이터는 그대로 두고 안내 배지로 정직하게 알린다.
+     · 위치 수정은 공개 좌표를 바로 덮어쓰지 않고 support_tickets('신호 위치·누락') 제안으로 접수 → 관리자 확인 대기.
+     · 제안한 사람 화면에는 localStorage 미리보기만 표시한다(공개 좌표 불변). */
+  function isParcelApprox(it) {
+    if (!it || it.locked) return false;
+    var id = String(it.id || '');
+    return id.indexOf('sg-') === 0 || id.indexOf('cw-') === 0;
+  }
+  function getPosProposals() {
+    var o = readJson(LS.posProp, {});
+    return (o && typeof o === 'object') ? o : {};
+  }
+  function getPosProposal(id) { return getPosProposals()[id] || null; }
+  function savePosProposal(id, prop) { var o = getPosProposals(); o[id] = prop; writeJson(LS.posProp, o); }
+  function renderLocBox(it) {
+    var box = $('shLocBox');
+    if (!box) return;
+    if (!isParcelApprox(it)) { box.hidden = true; return; }
+    box.hidden = false;
+    setText($('shLocBadge'), '지번 기준 대략 위치');
+    setText($('shLocSrc'), it.type === 'cw' ? '전국횡단보도표준데이터' : '전국신호등표준데이터');
+    setText($('shLocHelp'), '공공데이터 주소(지번) 기준이라 실제 횡단보도와 위치가 다를 수 있어요.');
+    var prop = getPosProposal(it.id);
+    var pv = $('shLocPrev');
+    if (pv) {
+      if (prop) {
+        pv.hidden = false;
+        pv.textContent = '제안한 위치(내 화면 미리보기 · 관리자 확인 대기)' + (prop.deltaM ? ' · ' + prop.deltaM + 'm 이동' : '') + (prop.ticketNo ? ' · ' + prop.ticketNo : '');
+      } else { pv.hidden = true; pv.textContent = ''; }
+    }
+    setText($('shPosBtnTxt'), prop ? '위치 다시 제안' : '위치 수정 제안');
+  }
+  function clearPosPreview() {
+    try { if (posPrevOv) posPrevOv.setMap(null); } catch (e) {}
+    posPrevOv = null;
+  }
+  function syncPosPreview(it) {
+    clearPosPreview();
+    if (!it || !map || !mapReady || posMode) return;
+    if (selectedId !== it.id || sheetMode !== 'detail') return;
+    var prop = isParcelApprox(it) ? getPosProposal(it.id) : null;
+    if (!prop) return;
+    try {
+      if (!(window.kakao && kakao.maps && kakao.maps.CustomOverlay)) return;
+      var el = ce('div', 'pos-prev');
+      el.innerHTML = '<span class="pos-prev-ring"></span><span class="pos-prev-lab">내 제안 위치 · 확인 대기</span>';
+      posPrevOv = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(prop.lat, prop.lon), content: el, xAnchor: 0.5, yAnchor: 0.5, zIndex: 38, clickable: false });
+      posPrevOv.setMap(map);
+    } catch (e) {}
+  }
+  function posMoveDist() { return posMode ? haversine(posMode.origLat, posMode.origLon, posMode.lat, posMode.lon) : 0; }
+  function updatePosBar() {
+    var bar = $('posBar');
+    if (!bar || !posMode) return;
+    var d = posMoveDist();
+    bar.setAttribute('data-dist', String(Math.round(d)));
+    setText($('posSub'), d < 1 ? '아직 원래 위치예요 · 지도를 눌러 옮겨 주세요' : Math.round(d) + 'm 이동 · 이 위치로 제안하려면 아래 버튼');
+  }
+  function ensurePosOverlays() {
+    if (!posMode || !map || !(window.kakao && kakao.maps && kakao.maps.CustomOverlay)) return;
+    if (!posOrigOv) {
+      var oel = ce('div', 'pos-orig');
+      oel.innerHTML = '<span class="pos-orig-ring"></span><span class="pos-orig-lab">원래 위치(지번)</span>';
+      posOrigOv = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(posMode.origLat, posMode.origLon), content: oel, xAnchor: 0.5, yAnchor: 0.5, zIndex: 40, clickable: false });
+      posOrigOv.setMap(map);
+    }
+    if (!posPinOv) {
+      var pel = ce('div', 'pos-pin');
+      pel.innerHTML = '<span class="pos-pin-head"></span><span class="pos-pin-lab">제안 위치</span>';
+      pel.addEventListener('pointerdown', posPinDragStart);
+      posPinOv = new kakao.maps.CustomOverlay({ position: new kakao.maps.LatLng(posMode.lat, posMode.lon), content: pel, xAnchor: 0.5, yAnchor: 0.9, zIndex: 42, clickable: true });
+      posPinOv.setMap(map);
+    }
+    try {
+      if (!posLine && kakao.maps.Polyline) {
+        posLine = new kakao.maps.Polyline({
+          path: [new kakao.maps.LatLng(posMode.origLat, posMode.origLon), new kakao.maps.LatLng(posMode.lat, posMode.lon)],
+          strokeWeight: 3, strokeColor: '#2563EB', strokeOpacity: 0.75, strokeStyle: 'dashed'
+        });
+        posLine.setMap(map);
+      }
+    } catch (e) {}
+  }
+  /* 화면 좌표 → 위도·경도(지도가 회전해 있어도 스테이지 회전을 되돌려 계산) */
+  function posClientToLatLng(cx, cy) {
+    var w = window.innerWidth || 390, h = window.innerHeight || 844;
+    var Cx = w / 2, Cy = h / 2;
+    var rad = rotDeg * Math.PI / 180;
+    var dx = cx - Cx, dy = cy - Cy;
+    var rx = dx * Math.cos(-rad) - dy * Math.sin(-rad);
+    var ry = dx * Math.sin(-rad) + dy * Math.cos(-rad);
+    var stW = stageEl ? stageEl.offsetWidth : w, stH = stageEl ? stageEl.offsetHeight : h;
+    var left = Cx - stW / 2, top = Cy - stH / 2;
+    var px = rx + Cx - left, py = ry + Cy - top;
+    try {
+      var proj = map.getProjection();
+      if (proj && proj.coordsFromContainerPoint) {
+        var ll = proj.coordsFromContainerPoint(new kakao.maps.Point(px, py));
+        if (ll && ll.getLat) return { lat: ll.getLat(), lon: ll.getLng() };
+      }
+    } catch (e) {}
+    try {
+      var b = map.getBounds();
+      if (b && b.getSouthWest) {
+        var sw = b.getSouthWest(), ne = b.getNorthEast();
+        var fx = px / stW, fy = py / stH;
+        return { lat: ne.getLat() + (sw.getLat() - ne.getLat()) * fy, lon: sw.getLng() + (ne.getLng() - sw.getLng()) * fx };
+      }
+    } catch (e2) {}
+    return null;
+  }
+  function posSetPoint(lat, lon) {
+    if (!posMode) return false;
+    lat = +(+lat).toFixed(6); lon = +(+lon).toFixed(6);
+    if (!isFinite(lat) || !isFinite(lon)) return false;
+    var d = haversine(posMode.origLat, posMode.origLon, lat, lon);
+    if (d > POS_MAX_MOVE_M) { toast('원래 위치에서 ' + POS_MAX_MOVE_M + 'm 넘게는 옮길 수 없어요'); return false; }
+    posMode.lat = lat; posMode.lon = lon;
+    try { if (posPinOv) posPinOv.setPosition(new kakao.maps.LatLng(lat, lon)); } catch (e) {}
+    try { if (posLine && posLine.setPath) posLine.setPath([new kakao.maps.LatLng(posMode.origLat, posMode.origLon), new kakao.maps.LatLng(lat, lon)]); } catch (e) {}
+    updatePosBar();
+    return true;
+  }
+  function posPinDragStart(e) {
+    if (!posMode) return;
+    e.preventDefault(); e.stopPropagation();
+    posPinDrag = { id: e.pointerId };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+    document.addEventListener('pointermove', posPinDragMove);
+    document.addEventListener('pointerup', posPinDragEnd);
+    document.addEventListener('pointercancel', posPinDragEnd);
+  }
+  function posPinDragMove(e) {
+    if (!posMode || !posPinDrag || e.pointerId !== posPinDrag.id) return;
+    e.preventDefault();
+    var ll = posClientToLatLng(e.clientX, e.clientY);
+    if (ll) posSetPoint(ll.lat, ll.lon);
+  }
+  function posPinDragEnd(e) {
+    if (posPinDrag && e.pointerId !== posPinDrag.id) return;
+    posPinDrag = null;
+    document.removeEventListener('pointermove', posPinDragMove);
+    document.removeEventListener('pointerup', posPinDragEnd);
+    document.removeEventListener('pointercancel', posPinDragEnd);
+  }
+  function openPosPropose() {
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it) return;
+    if (it.locked) { toast('실시간 API 연동 신호는 위치 제안을 받지 않아요'); return; }
+    if (!isParcelApprox(it)) return;
+    if (posMode) closePosPropose(true);
+    posMode = { id: it.id, origLat: it.lat, origLon: it.lon, lat: it.lat, lon: it.lon };
+    autoDemoFilter = false;
+    closeTransient('pos');
+    clearPosPreview();
+    var bar = $('posBar');
+    if (bar) { bar.hidden = false; bar.setAttribute('data-signal', it.id); }
+    updatePosBar();
+    if (sheetOpen) applySheetSnap('min');
+    ensurePosOverlays();
+    try { map.setCenter(new kakao.maps.LatLng(it.lat, it.lon)); } catch (e) {}
+    scheduleViewport(80);
+    toast('지도를 눌러 실제 횡단보도 위로 핀을 옮겨 주세요');
+  }
+  function closePosPropose(silent) {
+    if (!posMode) return;
+    posMode = null;
+    if (posPinDrag) posPinDragEnd({ pointerId: posPinDrag.id });
+    var bar = $('posBar'); if (bar) bar.hidden = true;
+    try { if (posPinOv) posPinOv.setMap(null); } catch (e) {}
+    try { if (posOrigOv) posOrigOv.setMap(null); } catch (e) {}
+    try { if (posLine) posLine.setMap(null); } catch (e) {}
+    posPinOv = null; posOrigOv = null; posLine = null;
+    if (!silent && sheetMode === 'detail' && selectedId) {
+      applySheetSnap('mid');
+      syncPosPreview(itemById[selectedId]);
+    }
+  }
+  function submitPosPropose() {
+    if (!posMode || posSubmitting) return;
+    var it = itemById[posMode.id];
+    if (!it) { closePosPropose(true); return; }
+    var d = Math.round(posMoveDist());
+    var candLat = posMode.lat, candLon = posMode.lon, origLat = posMode.origLat, origLon = posMode.origLon;
+    if (!isLoggedIn() || !sb || !auth.user) {
+      requireLoginForEdit('위치 수정 제안은 로그인 후 보낼 수 있어요');
+      return;
+    }
+    if (d < 1) { toast('핀을 실제 횡단보도 위치로 조금 옮긴 뒤 제안해 주세요'); return; }
+    posSubmitting = true;
+    var btn = $('posSubmit'); if (btn) btn.disabled = true;
+    var now = new Date();
+    var rand = '', chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for (var i = 0; i < 4; i++) rand += chars.charAt(Math.floor(Math.random() * chars.length));
+    var no = 'KR-' + fmtDateYmd(now) + '-' + rand;
+    var desc = '[위치 제안] ' + it.id + ' · ' + d + 'm 이동 · 지번 ' + origLat.toFixed(5) + ',' + origLon.toFixed(5) + ' → 제안 ' + candLat.toFixed(5) + ',' + candLon.toFixed(5);
+    if (desc.length > 120) desc = desc.slice(0, 120);
+    var row = {
+      ticket_no: no, user_id: auth.user.id, ticket_type: '신호 위치·누락', description: desc,
+      signal_id: it.id, region: regionLabelOf(it) || null, status: 'open'
+    };
+    var p;
+    try { p = Promise.resolve(sb.from('support_tickets').insert(row)); } catch (err) { p = Promise.reject(err); }
+    p.then(function (res) {
+      posSubmitting = false; if (btn) btn.disabled = false;
+      if (res && res.error) { toast('위치 제안을 보내지 못했어요 · 잠시 후 다시 시도해 주세요'); return; }
+      savePosProposal(it.id, { lat: candLat, lon: candLon, origLat: origLat, origLon: origLon, deltaM: d, ticketNo: no, at: now.toISOString() });
+      addActivity('위치 수정 제안 접수 ' + no + ' (' + it.id + ' · ' + d + 'm)');
+      var arr = getTickets();
+      arr.unshift({ no: no, type: '신호 위치·누락', desc: desc, signalId: it.id, region: regionLabelOf(it) || '', createdAt: now.toISOString(), status: '접수 완료' });
+      writeJson(LS.tickets, arr.slice(0, 40));
+      closePosPropose(true);
+      if (selectedId === it.id) {
+        renderSheetStatic(it);
+        setSheetMode('detail');
+        if (sheetOpen) applySheetSnap('mid');
+        syncPosPreview(it);
+      }
+      toast('위치 수정 제안을 보냈어요 · 관리자 확인 후 반영돼요 (' + no + ')');
+    }, function () {
+      posSubmitting = false; if (btn) btn.disabled = false;
+      toast('위치 제안을 보내지 못했어요 · 잠시 후 다시 시도해 주세요');
+    });
+  }
   function offCell(k, v, wide) {
     var c = ce('div', 'off-cell' + (wide ? ' wide' : ''));
     c.appendChild(ce('div', 'k', k));
@@ -2209,15 +2512,16 @@
       if (gapOsm) {
         grid.appendChild(offCell('출처', '© OpenStreetMap contributors (ODbL)', true));
         grid.appendChild(offCell('위치', it.jibun || it.title || '-', true));
-        grid.appendChild(offCell('보행신호등', yn(it.flags, 1) + (it.flags & 1 ? ' · OSM 신호 태그 있음' : ' · OSM 태그에 신호 표기 없음')));
+        grid.appendChild(offCell('보행신호등', (it.flags & 1) ? '있음 · OSM 신호 태그 있음' : '신호 정보 없음(확인 전) · OSM 태그에 신호 표기 없음'));
         grid.appendChild(offCell('길 이름', it.road || '-', true));
-        grid.appendChild(offCell('안내', 'OSM 기여자 태그 기준이라 실제 신호 운영·시설과 다를 수 있어요(현장 확인 필요).', true));
+        grid.appendChild(offCell('안내', (it.flags & 1) ? 'OSM 기여자 태그 기준이라 실제 신호 운영·시설과 다를 수 있어요(현장 확인 필요).' : 'OSM 태그에 보행신호 정보가 없어요. 실제 신호등이 있을 수 있으니 현장에서 확인해 주세요.', true));
         box.appendChild(grid);
         return;
       }
       grid.appendChild(offCell('위치', it.jibun || it.title || '-', true));
       grid.appendChild(offCell('관리기관', REGION_BY_CODE[it.region] ? (REGION_BY_CODE[it.region].sido + ' ' + REGION_BY_CODE[it.region].sigungu) : '-'));
-      grid.appendChild(offCell('보행신호등', yn(it.flags, 1)));
+      grid.appendChild(offCell('보행신호등', it.layer === 'ped' ? '있음' : '신호 정보 없음(확인 전)'));
+      if (it.layer !== 'ped') grid.appendChild(offCell('안내', '공공데이터에 보행신호 정보가 없어요. 실제 신호등이 있을 수 있으니 현장에서 확인해 주세요.', true));
       grid.appendChild(offCell('횡단보도 폭', it.width ? it.width + 'm' : '-'));
       grid.appendChild(offCell('연장', it.length ? it.length + 'm' : '-'));
       grid.appendChild(offCell('차로수', it.lanes ? it.lanes + '차로' : '-'));
@@ -2267,7 +2571,7 @@
   function boardStage(it, st, now) {
     if (it.vehicleLive) return liveBoard(it, now);
     if (it.locked) return { stage: it.demo ? 'demo' : 'live', phase: st.phase, count: String(Math.ceil(st.remainMs / 1000)), next: st.phase === 'green' ? '빨강까지 ' + fmtDur(st.toRedMs) : '다음 초록까지 ' + fmtDur(st.toGreenMs), sub: '초록 ' + it.lockGreen + '초 · 점멸 ' + it.lockWarn + '초 · 빨강 ' + it.lockRed + '초', soon: st.phase === 'green' && st.stage === 'blink' };
-    if (!it.timer) return { stage: 'none', phase: 'none', count: '—', next: '보행신호 없음', sub: '공공데이터 기준 · 타이머 대상 아님', soon: false };
+    if (!it.timer) return { stage: 'none', phase: 'none', count: '—', next: '신호 정보 없음(확인 전)', sub: '공공데이터에 보행신호 정보가 없어 현장 확인이 필요해요', soon: false };
     var stage = st.stage;
     var count = String(Math.ceil(st.remainMs / 1000));
     var next, sub;
@@ -2295,7 +2599,7 @@
       else if (itemState(it) === 'stale') stageTxt = '연동 지연 · 마지막 값';
       else stageTxt = st.phase === 'green' ? '실시간 · 지금 초록' : '실시간 · 지금 빨강';
     } else {
-      stageTxt = it.timer ? (b.stage === 'green' ? '지금 초록' : b.stage === 'blink' ? '지금 점멸' : '지금 빨강') : '보행신호 없음';
+      stageTxt = it.timer ? (b.stage === 'green' ? '지금 초록' : b.stage === 'blink' ? '지금 점멸' : '지금 빨강') : '확인 전';
     }
     setText($('shStage'), stageTxt);
     setText($('shCount'), b.count);
@@ -3191,7 +3495,7 @@
   }
   function listStateLabel(it) {
     var st = itemState(it);
-    if (!it.timer && !it.locked) return '보행신호 없음';
+    if (!it.timer && !it.locked) return '확인 전';
     if (st === 'measured') return '실측';
     if (st === 'demo') return '연동 예시';
     if (st === 'live') return '실시간';
@@ -4100,9 +4404,11 @@
     var b = $('liveBanner');
     if (!b) return;
     var it = selectedId ? itemById[selectedId] : null;
-    var inPed = LIVE.enabled && ((!!(it && it.pedLive)) || (!!filt.pedlive && !(it && it.vehicleLive)));
-    var inLive = LIVE.enabled && !inPed && ((!!(it && it.vehicleLive)) || (!!filt.live && viewMode === 'shards' && (desiredCodes.indexOf('31140') >= 0 || focusCode === '31140')));
-    var inDemo = !LIVE.enabled && ((!!(it && it.demo)) || (!!filt.live && focusCode === '31140'));
+    var liveFilter = filterKey === 'live' || filterKey === 'all';
+    var inUlsanView = viewMode === 'shards' && (desiredCodes.indexOf('31140') >= 0 || focusCode === '31140');
+    var inPed = LIVE.enabled && ((!!(it && it.pedLive)) || (liveFilter && !(it && it.vehicleLive) && filterKey === 'live' && !inUlsanView));
+    var inLive = LIVE.enabled && !inPed && ((!!(it && it.vehicleLive)) || (liveFilter && inUlsanView));
+    var inDemo = !LIVE.enabled && ((!!(it && it.demo)) || (liveFilter && focusCode === '31140'));
     var show = (inPed || inLive || inDemo) && !liveBannerHidden && !((isMySheetMode(sheetMode) || sheetMode === 'trips') && !isDesktopPanel());
     b.hidden = !show;
     if (show) {
@@ -4122,21 +4428,19 @@
     if (!REGION_BY_CODE['31140'] || !map) return;
     if (sheetMode !== 'home') { setSheetMode('home'); applySheetSnap('min'); }
     liveBannerHidden = false;
+    autoDemoFilter = false;
+    applyFilterKey('live');
     if (LIVE.enabled) {
-      if (filt.pedlive) { filt.pedlive = false; syncChipUI(); }
-      filt.live = true;
-      syncChipUI();
-      flyToRegion('31140', { silent: true, keepSeg: true });
+      flyToRegion('31140', { silent: true, keepSeg: true, keepFilter: true });
       rebuildActiveMarkers();
       updateLiveBanner();
       toast('울산 실시간 차량신호 · 참고용 ' + fmtN(LIVE.activeCount || LIVE.items.length) + '곳');
       getShard('31140').then(function () { scheduleViewport(80); }).catch(function () {});
-      if (LIVE.enabled && !LIVE.started) startLiveLayer();
+      if (!LIVE.started) startLiveLayer();
       return;
     }
-    filt.live = true;
-    syncChipUI();
-    flyToRegion('31140', { silent: true, keepSeg: true });
+    flyToRegion('31140', { silent: true, keepSeg: true, keepFilter: true });
+    rebuildActiveMarkers();
     updateLiveBanner();
     toast('실시간 연동 준비 중 · 울산 예시로 이동했어요');
     getShard('31140').then(function () { scheduleViewport(80); }).catch(function () {});
@@ -4442,8 +4746,8 @@
     var it = itstId ? PED.byId['api-seoul-' + itstId] : PED.items[0];
     if (!it || !map) return null;
     liveBannerHidden = false;
-    filt.pedlive = true;
-    syncChipUI();
+    autoDemoFilter = false;
+    applyFilterKey('live');
     focusCode = null;
     closeTransient('search');
     if ($('searchInput')) { $('searchInput').value = it.road || '서울'; updateSearchClear(); }
@@ -4782,8 +5086,7 @@
     deepLinkState.region = it.region || '';
     if (deepLinkSyncUrl) { deepLinkSyncUrl = false; replaceSignalUrl(it.id); }   // 검색 코드로 찾은 경우 주소창도 공유 링크로 맞춤
     if (it.layer && Object.prototype.hasOwnProperty.call(filt, it.layer) && !filt[it.layer]) {
-      filt[it.layer] = true;     // 무신호 횡단보도 · 서울 보행신호 · 울산 차량신호는 기본 OFF → 공유 링크로 들어오면 자동 ON
-      syncChipUI();
+      ensureLayerVisible(it);     // 「확인 전」·「실시간」 등 가려진 유형이면 필요한 칩으로 자동 전환 → 마커가 항상 보인다
     }
     var code = (it.region && REGION_BY_CODE[it.region] && !it.vehicleLive) ? it.region : '';
     if (!code) { var rr = guessRegionForPoint(it.lat, it.lon); if (rr && REGION_BY_CODE[rr.code]) code = rr.code; }   // 서울 보행 시드· 울산 실시간은 시군구 코드가 없거나 고정값이라 좌표로 추정
@@ -6172,7 +6475,7 @@
         cov.appendChild(row);
       }
     });
-    setText($('ipGap'), '표준데이터 공백(부산·대구 0건 · 서울은 동작구만)을 서울특별시 T-GIS 신호등 위치정보(15113147 · 공공누리 제1유형)와 © OpenStreetMap contributors(ODbL)로 보강해 전국 시군구를 수록했어요. 공식 자료와 30m 안에 겹치는 지점은 공식 자료를 우선하고, OSM은 태그가 있는 지점만 담아요. OSM 횡단보도 중 신호 태그가 없는 곳은 「무신호」 칩을 켜야 보여요.');
+    setText($('ipGap'), '표준데이터 공백(부산·대구 0건 · 서울은 동작구만)을 서울특별시 T-GIS 신호등 위치정보(15113147 · 공공누리 제1유형)와 © OpenStreetMap contributors(ODbL)로 보강해 전국 시군구를 수록했어요. 공식 자료와 30m 안에 겹치는 지점은 공식 자료를 우선하고, OSM은 태그가 있는 지점만 담아요. 보행신호 정보가 없는 지점(OSM 신호 태그 없음·표준데이터 미기재)은 「확인 전」 칩에서 볼 수 있어요. 실제 신호등이 있어도 데이터에만 빠져 있을 수 있으니 현장에서 꼭 확인해 주세요.');
     var src = $('ipSources'); clearNode(src);
     var rows = [
       ['전국횡단보도표준데이터 (15028201)', '58,852건 · 최신 기준일 2026-11-19 · 공공데이터포털 이용허락범위 안내(출처표시 권장)'],
@@ -6180,7 +6483,7 @@
       ['서울 T-GIS 신호등 위치정보 (15113147)', '93,102행 → 좌표 5자리(≈1m) 그룹 34,620곳 중 33,955곳 추가 · 기준일 2026-11-10 · 공공누리 제1유형(출처표시) · 기존 동작구·실시간 씨앗과 30m 내 겹치면 기존 유지'],
       ['OpenStreetMap 전국 보강', 'highway=crossing 62,589곳 + traffic_signals 13,504곳 = 76,093곳 추가(원본 100,377곳 중 30m 중복 24,284곳 제외) · 스냅샷 2027-01-01 · © OpenStreetMap contributors(ODbL)'],
       ['전북 전주시 덕진구 보완 자료', '632곳(횡단보도 556 · 신호등 66 · OSM 10) · 전북특별자치도 2021(제2유형) + © OpenStreetMap contributors(ODbL)'],
-      ['실시간 API 연동 (준비 중)', '행안부 15157604 · 울산 C-ITS — 아직 실제 API 연결 전 단계로, 울산 남구에 시뮬레이션 테스트 예시 1건만 표시(실제 API 아님 · 로그인해도 수정 불가)']
+      ['실시간 API 연동', '서울 T-Data 10381 실시간 보행신호(보고 있는 교차로 1곳씩 조회) · 행안부 15157604 울산 차량신호(직진·좌회전 기준 · 보행신호 아님) · 모두 참고용이며 로그인해도 수정 불가']
     ];
     rows.forEach(function (p) {
       var d = ce('div', 'ip-src-row');
@@ -6392,73 +6695,8 @@
       var chip = e.target.closest ? e.target.closest('.chip[data-f]') : null;
       if (!chip) return;
       var f = chip.getAttribute('data-f');
-      if (f === 'live') {
-        if (LIVE.enabled) {
-          // 실시간 차량신호(Worker) 모드
-          var inLiveView = focusCode === '31140' && viewMode === 'shards';
-          if (!filt.live) {
-            if (!inLiveView) { openLiveDemo(); return; }
-            filt.live = true;
-            syncChipUI();
-            rebuildActiveMarkers();
-            updateNearbyList(); updateSignalHud(); updateLiveBanner();
-            livePollTick(true);
-            return;
-          }
-          filt.live = false;
-          syncChipUI();
-          rebuildActiveMarkers();
-          if (selectedId && itemById[selectedId] && itemById[selectedId].vehicleLive) backToHomeSheet('mid');
-          updateNearbyList(); updateSignalHud(); updateLiveBanner();
-          toast('실시간 차량신호 표시를 껐어요');
-          return;
-        }
-        var inDemoView = focusCode === '31140' && viewMode === 'shards';
-        if (!filt.live) {
-          // 켜기: 실제 연동 데이터가 있는 곳(현재 울산 남구 예시 1곳)이 없으면 그곳으로 안내
-          if (!inDemoView) { openLiveDemo(); return; }
-          filt.live = true;
-          syncChipUI();
-          rebuildActiveMarkers();
-          updateNearbyList(); updateSignalHud();
-          return;
-        }
-        // 끄기: 실시간 연동 지점을 지도에서 숨긴다
-        filt.live = false;
-        syncChipUI();
-        rebuildActiveMarkers();
-        if (selectedId && itemById[selectedId] && itemById[selectedId].locked) backToHomeSheet('mid');
-        updateNearbyList(); updateSignalHud();
-        toast('실시간 연동 표시를 껐어요');
-        return;
-      }
-      if (f === 'pedlive') {
-        if (!LIVE.enabled || !PED.items.length) {
-          toast('서울 실시간 보행신호는 Worker 주소를 연결한 뒤 열려요');
-          return;
-        }
-        if (!filt.pedlive) {
-          // 켜기: 서울 실시간 보행신호 샘플로 안내하고 첫 교차로를 바로 조회한다
-          var selPed = selectedId && itemById[selectedId] && itemById[selectedId].pedLive;
-          if (!selPed) { openSeoulPed(); return; }
-          filt.pedlive = true;
-          syncChipUI();
-          rebuildActiveMarkers();
-          updateNearbyList(); updateSignalHud(); updateLiveBanner();
-          return;
-        }
-        filt.pedlive = false;
-        syncChipUI();
-        rebuildActiveMarkers();
-        if (selectedId && itemById[selectedId] && itemById[selectedId].pedLive) backToHomeSheet('mid');
-        updateNearbyList(); updateSignalHud(); updateLiveBanner();
-        toast('서울 보행신호 표시를 껐어요');
-        return;
-      }
-      filt[f] = !filt[f];
-      syncChipUI();
-      rebuildActiveMarkers();
-      updateNearbyList(); updateSignalHud();
+      if (f === filterKey) return;            // 단일 선택 칩: 이미 켜져 있으면 그대로
+      selectFilterChip(f);
     });
 
     // 지도 조작
@@ -6583,6 +6821,9 @@
     $('alertBtn').addEventListener('click', toggleAlert);
     $('shClose').addEventListener('click', closeSheet);
     $('shFav').addEventListener('click', function () { if (selectedId) toggleFav(selectedId); });
+    $('shPosBtn').addEventListener('click', openPosPropose);
+    $('posCancel').addEventListener('click', function () { closePosPropose(false); toast('위치 제안을 취소했어요'); });
+    $('posSubmit').addEventListener('click', submitPosPropose);
     $('tabInfo').addEventListener('click', function () { setTab('info'); });
     $('tabMeasure').addEventListener('click', function () { if (!$('tabMeasure').disabled) setTab('measure'); });
     $('tabComments').addEventListener('click', function () { setTab('comments'); });
@@ -6648,6 +6889,7 @@
       if (!$('noticeModal').hidden) { closeNotice(); return; }
       if (!$('loginModal').hidden) { closeLoginModal(); return; }
       if (!$('profileModal').hidden) { closeProfile(); return; }
+      if (posMode) { closePosPropose(false); toast('위치 제안을 취소했어요'); return; }
       if (!$('assistTicket').hidden) { $('assistTicket').hidden = true; return; }
       if (assistOpen) { closeAssist(); return; }
       if (!$('infoPop').hidden) { setInfoPop(false); return; }
@@ -8279,6 +8521,8 @@
         activeCount: activeItems.length, bubbleCount: bubbles.length,
         loadedCodes: desiredCodes.filter(function (c) { return !!markersByCode[c]; }), shardCache: shardCache.size,
         selectedId: selectedId, sheetOpen: sheetOpen, tab: sheetTab, sheetSnap: sheetSnap, sheetMode: sheetMode,
+        selLat: it ? it.lat : null, selLon: it ? it.lon : null, selLayer: it ? it.layer : null,
+        selKind: $('shKind') ? $('shKind').textContent : '',
         deepLink: { status: deepLinkState.status, id: deepLinkState.id, region: deepLinkState.region },
         homeSeg: homeSeg, nearFilter: nearFilter, focusCode: focusCode,
         rotDeg: rotDeg, searchOpen: searchOpen, assistOpen: assistOpen,
@@ -8307,6 +8551,12 @@
         commentNotice: commentNotice || '',
         activeScroll: (function () { var el = activeScrollEl(); return el ? (el.id || '') : ''; })(),
         filt: { ped: !!filt.ped, sig: !!filt.sig, live: !!filt.live, pedlive: !!filt.pedlive, nosig: !!filt.nosig },
+        filterKey: filterKey, filterLabel: FILTER_LABELS[filterKey] || '',
+        chipLabels: (function () { var a = [], cs = document.querySelectorAll('#chips .chip[data-f]'); for (var ci = 0; ci < cs.length; ci++) a.push(cs[ci].textContent.trim()); return a; })(),
+        locBox: (function () { var b = $('shLocBox'); if (!b) return null; return { hidden: !!b.hidden, badge: $('shLocBadge') ? $('shLocBadge').textContent : '', help: $('shLocHelp') ? $('shLocHelp').textContent : '', prevHidden: $('shLocPrev') ? !!$('shLocPrev').hidden : null, prevText: $('shLocPrev') ? $('shLocPrev').textContent : '', btnText: $('shPosBtnTxt') ? $('shPosBtnTxt').textContent : '' }; })(),
+        posMode: posMode ? { id: posMode.id, origLat: posMode.origLat, origLon: posMode.origLon, lat: posMode.lat, lon: posMode.lon, distM: Math.round(posMoveDist()), barHidden: $('posBar') ? !!$('posBar').hidden : null, barDist: $('posBar') ? $('posBar').getAttribute('data-dist') : null } : null,
+        posPreview: !!posPrevOv, posPropCount: Object.keys(getPosProposals()).length,
+        liveStarted: !!LIVE.started, liveItems: LIVE.items.length, pedItems: PED.items.length,
         favOnly: !!favOnly, desktopPanel: isDesktopPanel(),
         myTabLabel: $('myTabLab') ? $('myTabLab').textContent : '',
         markerRel: mapReady ? 'ok' : 'pending'
@@ -8324,6 +8574,8 @@
     setHomeSeg: function (s) { setHomeSeg(s); },
     stopTracking: function () { stopTracking(true); },
     select: function (id) { return selectItem(id, { pan: false }); },
+    setFilter: function (key) { selectFilterChip(key); return filterKey; },
+    posSetPoint: function (lat, lon) { return posSetPoint(lat, lon); },
     flyTo: function (code) { flyToRegion(code); },
     korea: function () { flyToKorea(); },
     setDemoApiStale: function (v) {

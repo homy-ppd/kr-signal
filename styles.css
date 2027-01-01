@@ -1022,6 +1022,61 @@ button.pm-row:hover { background: var(--surface-3); }
 .alert-toggle .at-dot { width: 7px; height: 7px; border-radius: 50%; background: #C4CCD4; transition: background .16s; }
 .alert-toggle.on { background: var(--ink); color: #fff; border-color: var(--ink); }
 .alert-toggle.on .at-dot { background: #8AF0B8; }
+/* ─────────── 지번 기준 대략 위치 안내 + 위치 수정 제안 ─────────── */
+.loc-box { margin-top: 9px; padding: 10px 12px; border-radius: 13px; background: var(--surface-2); display: flex; flex-direction: column; gap: 5px; }
+.loc-box[hidden] { display: none; }
+.loc-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.loc-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; background: #E8EDF3; color: #475569; font-size: 10.5px; font-weight: 700; letter-spacing: -.02em; }
+.loc-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #94A3B8; }
+.loc-src { font-size: 10.5px; color: var(--subtle); font-weight: 500; }
+.loc-help { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.45; font-weight: 400; }
+.loc-prev { margin: 0; font-size: 11.5px; color: #1D4ED8; line-height: 1.45; font-weight: 700; }
+.loc-btn {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px; margin-top: 2px;
+  border-radius: 999px; border: 0.5px solid rgba(0, 0, 0, .12); background: #fff; color: var(--ink-3);
+  font-size: 11.5px; font-weight: 700; letter-spacing: -.02em; cursor: pointer; transition: background .16s, color .16s, transform .18s var(--ease);
+}
+.loc-btn:hover { background: #F8FAFC; color: var(--ink); }
+.loc-btn:active { transform: scale(.97); }
+
+/* ─────────── 위치 수정 제안(핀 옮기기) 바 · 오버레이 핀 ─────────── */
+.pos-bar {
+  position: fixed; top: calc(var(--top-h, 100px) + 8px); left: calc(10px + env(safe-area-inset-left, 0px)); right: calc(10px + env(safe-area-inset-right, 0px)); z-index: 37;
+  display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 10px 11px; border-radius: 16px;
+  background: rgba(255, 255, 255, .98); border: 1px solid rgba(15, 23, 42, .08); box-shadow: 0 8px 24px rgba(15, 23, 42, .16);
+  animation: nhIn .3s cubic-bezier(.22, 1, .36, 1);
+}
+.pos-bar[hidden] { display: none; }
+.pos-bar-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pos-ico { flex: 0 0 auto; font-size: 18px; }
+.pos-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pos-txt b { font-size: 12.5px; font-weight: 700; color: var(--ink); letter-spacing: -.02em; }
+.pos-txt span { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pos-acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.pos-cancel { flex: 0 0 auto; height: 34px; padding: 0 10px; border: 0; border-radius: 10px; background: var(--surface-3); color: var(--ink-3); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.pos-send { flex: 0 0 auto; height: 34px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+.pos-send:disabled { opacity: .55; }
+.pos-orig { display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: none; transform: rotate(var(--map-rot, 0deg)); }
+.pos-orig-ring { width: 18px; height: 18px; border-radius: 50%; border: 2.5px dashed #64748B; background: rgba(100, 116, 139, .12); box-sizing: border-box; }
+.pos-orig-lab { padding: 2px 6px; border-radius: 999px; background: rgba(71, 85, 105, .92); color: #fff; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 2px 6px rgba(15, 23, 42, .2); }
+.pos-pin { display: flex; flex-direction: column; align-items: center; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; transform: rotate(var(--map-rot, 0deg)); transform-origin: 50% 100%; }
+.pos-pin:active { cursor: grabbing; }
+.pos-pin-head { width: 30px; height: 30px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: #2563EB; border: 2.5px solid #fff; box-shadow: 0 4px 12px rgba(37, 99, 235, .4); position: relative; }
+.pos-pin-head::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: #fff; }
+.pos-pin-lab { margin-top: 3px; padding: 2px 6px; border-radius: 999px; background: #2563EB; color: #fff; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 2px 6px rgba(37, 99, 235, .3); }
+.pos-prev { display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: none; transform: rotate(var(--map-rot, 0deg)); }
+.pos-prev-ring { width: 22px; height: 22px; border-radius: 50%; border: 3px solid #2563EB; background: rgba(37, 99, 235, .16); box-sizing: border-box; box-shadow: 0 0 0 4px rgba(37, 99, 235, .14); }
+.pos-prev-lab { padding: 3px 7px; border-radius: 999px; background: #1D4ED8; color: #fff; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 2px 8px rgba(29, 78, 216, .3); }
+@media (max-width: 380px) { .pos-send { padding: 0 9px; } .pos-txt b { font-size: 12px; } }
+@media (min-width: 701px) {
+  .pos-bar { left: max(16px, calc(50% - 430px)); right: max(16px, calc(50% - 430px)); }
+}
+@media (min-width: 900px) {
+  .pos-bar { left: calc(380px + 14px); right: auto; width: min(420px, calc(100vw - 380px - 72px)); top: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pos-bar { animation: none !important; }
+}
 .sheet-my { padding: 2px 16px 14px; overflow-y: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
 .sheet-my::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .my-head { display: flex; align-items: center; gap: 11px; padding: 4px 0 12px; }

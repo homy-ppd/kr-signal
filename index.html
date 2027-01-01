@@ -77,11 +77,10 @@
     </div>
     <nav class="chips" id="chips" aria-label="지도 필터와 지역 바로가기">
       <div class="chip-group" id="filterChips" role="group" aria-label="지도 표시 필터">
-        <button type="button" class="chip on" data-f="ped" aria-pressed="true">보행신호</button>
-        <button type="button" class="chip on" data-f="sig" aria-pressed="true">신호등</button>
-        <button type="button" class="chip" data-f="live" aria-pressed="false">실시간 연동</button>
-        <button type="button" class="chip" data-f="pedlive" aria-pressed="false">서울 보행신호</button>
-        <button type="button" class="chip" data-f="nosig" aria-pressed="false">무신호</button>
+        <button type="button" class="chip" data-f="all" aria-pressed="false">전체</button>
+        <button type="button" class="chip on" data-f="signals" aria-pressed="true">신호 있음</button>
+        <button type="button" class="chip" data-f="live" aria-pressed="false">실시간</button>
+        <button type="button" class="chip" data-f="check" aria-pressed="false">확인 전</button>
       </div>
       <span class="chip-sep" aria-hidden="true"></span>
       <div class="chip-group" id="regionQuick" role="group" aria-label="지역 바로가기"></div>
@@ -123,7 +122,8 @@
     <li><i class="ip-dot green" aria-hidden="true"></i><span id="ipTotals">불러오는 중…</span></li>
     <li><i class="ip-dot blue" aria-hidden="true"></i><span>전국 공식 표준데이터 2종(횡단보도·신호등) + <b>서울 T-GIS</b> 신호등 위치(15113147 · 공공누리 제1유형) + <b>OpenStreetMap</b> 전국 보강(ODbL) + 지자체 보완 자료(전북 전주시)</span></li>
     <li><i class="ip-dot amber" aria-hidden="true"></i><span>신호 초는 실측 전 <b>예시값</b> · 현장에서 <b>원탭 풀 사이클</b>로 맞추면 <b>주민 실측</b>으로 바뀜</span></li>
-    <li><i class="ip-dot indigo" aria-hidden="true"></i><span>실시간 API 연동은 <b>준비 중</b> · 울산 남구에 <b>테스트 예시 1곳</b>(실제 API 아님·수정 잠금)만 표시</span></li>
+    <li><i class="ip-dot indigo" aria-hidden="true"></i><span><b>실시간</b> 필터: 서울 T-Data 보행신호(보고 있는 교차로 1곳씩 조회) · 행안부 15157604 울산 <b>차량신호</b>(직진·좌회전 기준 · 보행신호 아님) · 모두 참고용이며 수정 잠금</span></li>
+    <li><i class="ip-dot green" aria-hidden="true"></i><span>필터: <b>신호 있음</b>(보행신호 횡단보도·신호등 지점) · <b>실시간</b>(서울 보행·울산 차량) · <b>확인 전</b>(공공데이터에 보행신호 정보가 없어 현장 확인이 필요한 지점)</span></li>
     <li><i class="ip-dot slate" aria-hidden="true"></i><span>두 손가락 비틀기(모바일) · Shift+드래그(PC)로 360° 회전 · 나침반 탭 = 정북</span></li>
   </ul>
   <div class="ip-sec-t">시도별 수록 현황</div>
@@ -378,6 +378,16 @@
           <span class="meas-badge example" id="shBadge">예시값 · 실측 필요</span>
           <span class="meas-meta" id="shMeta"></span>
         </div>
+        <!-- 공공 표준데이터 지번 기준 대략 위치 안내(다르면 위치 수정 제안) -->
+        <div id="shLocBox" class="loc-box" hidden>
+          <div class="loc-top">
+            <span class="loc-badge" id="shLocBadge">지번 기준 대략 위치</span>
+            <span class="loc-src" id="shLocSrc"></span>
+          </div>
+          <p class="loc-help" id="shLocHelp">공공데이터 주소(지번) 기준이라 실제 횡단보도와 위치가 다를 수 있어요.</p>
+          <p class="loc-prev" id="shLocPrev" hidden></p>
+          <button type="button" id="shPosBtn" class="loc-btn"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s6-4.6 6-10a6 6 0 1 0-12 0c0 5.4 6 10 6 10Z"/><circle cx="12" cy="11" r="2.2"/></svg><span id="shPosBtnTxt">위치 수정 제안</span></button>
+        </div>
         <div class="board" id="board" data-stage="green">
           <div class="sb-left">
             <div class="sb-stage"><span class="sb-dot" aria-hidden="true"></span><span id="shStage">지금 초록</span></div>
@@ -623,6 +633,21 @@
   </div>
   <div class="nh-prog" aria-hidden="true"><i id="nhProg"></i></div>
 </section>
+
+<!-- 위치 수정 제안: 지도에서 핀 옮기기(탭해서 놓기 · 핀 드래그) -->
+<div id="posBar" class="pos-bar" role="status" hidden>
+  <div class="pos-bar-main">
+    <span class="pos-ico" aria-hidden="true">📍</span>
+    <div class="pos-txt">
+      <b>실제 횡단보도 위로 핀을 옮겨 주세요</b>
+      <span id="posSub">지도를 눌러 위치를 정하거나 핀을 끌어 주세요</span>
+    </div>
+  </div>
+  <div class="pos-acts">
+    <button type="button" id="posCancel" class="pos-cancel">취소</button>
+    <button type="button" id="posSubmit" class="pos-send">이 위치로 제안</button>
+  </div>
+</div>
 
 <div id="gwPickBar" class="gw-pick" hidden role="status">
   <span class="gp-ico" aria-hidden="true">📍</span>
