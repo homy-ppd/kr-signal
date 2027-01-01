@@ -143,6 +143,8 @@
   /* 도보 판정 · 5초 전 알림 · 공유 딥링크 */
   var alertOn = false, alertForId = null, alertArmed = true, alertAudio = null;
   var walkJudgeSig = '', deepLinkHandled = false;
+  var deepLinkState = { status: 'idle', id: '', region: '' };   // 공유 링크 처리 상태 (idle → pending → opened | not-found | coords)
+  var deepLinkStartedAt = 0;
   var geoFailCount = 0;
   var focusCode = null;             // 검색·칩으로 고른 지역(드래그 전까지 그 지역만)
   var markers = {};                 // active id -> marker (호환용)
@@ -1781,7 +1783,7 @@
     // 측정 마법사는 단계·시계·큰 버튼이 한눈에 들어오도록 시트를 자동 확장
     if (sheetOpen && tab === 'measure') applySheetSnap('full');
     if (tab === 'measure') { resetWizard(true); renderMeasureTab(); setActiveTab('measure'); }
-    if (tab === 'comments') { renderComments(); setActiveTab('report'); }
+    if (tab === 'comments') { renderComments(); setActiveTab('report'); loadCloudComments(selectedId); }
     if (tab === 'info') { updateSheetLive(Date.now()); setActiveTab('map'); }
     var body = $('sheetBody'); if (body) body.scrollTop = 0;
     updateScrollFade();
@@ -1869,6 +1871,7 @@
     updateLiveBanner();
     if (it.pedLive) fetchSeoulPed(it);
     if (opts.pan !== false) panToItem(it);
+    loadCloudComments(id);            // 상세창을 열 때 서버(signal_comments)의 보이는 제보를 불러와 로컬 캐시와 머지
     return true;
   }
   function panToItem(it) {
@@ -2384,6 +2387,142 @@
   }
   function commentKey(id) { return LS.cmt + id; }
   function readComments(id) { var a = readJson(commentKey(id), []); return Array.isArray(a) ? a : []; }
+  /* ─────────── 클라우드 댓글(signal_comments) ↔ 로컬 캐시 ───────────
+     · DB 행(comment_id 있음)을 로컬 모양으로 바꿔 캐시하고, 상세창을 열 때·실시간 이벤트가 올 때마다 comment_id 기준으로 머지한다.
+     · 예전 버전에서 기기에만 저장된(comment_id 없는) 미리보기 댓글은 지우지 않고 그대로 둔다. */
+  function cloudCommentToLocal(row) {
+    var at = row && row.created_at ? Date.parse(row.created_at) : NaN;
+    return {
+      id: 'c' + row.comment_id, comment_id: row.comment_id,
+      nick: String(row.author_nick || '이웃').slice(0, 20), text: String(row.body || ''),
+      at: isFinite(at) ? at : Date.now(), mine: false, author_id: row.author_id || '',
+      rep: Number(row.report_count) || 0, moderation_status: row.moderation_status || 'visible', cloud: true
+    };
+  }
+  function sortCommentsAsc(arr) {
+    arr.sort(function (a, b) {
+      var aa = (a && a.at) || 0, bb = (b && b.at) || 0;
+      if (aa !== bb) return aa - bb;
+      return String((a && a.id) || '') < String((b && b.id) || '') ? -1 : 1;
+    });
+    return arr;
+  }
+  function mergeCloudComments(signalId, rows) {
+    var cur = readComments(signalId);
+    var byCid = {}, seen = {};
+    (rows || []).forEach(function (r) { if (r && r.comment_id != null) byCid[r.comment_id] = r; });
+    var out = [];
+    cur.forEach(function (c) {
+      if (!c) return;
+      if (c.comment_id != null) {
+        var r = byCid[c.comment_id];
+        if (!r) return;                         // 서버에서 삭제·숨김된 댓글 → 목록에서 뺀다
+        var loc = cloudCommentToLocal(r);
+        loc.mine = !!(c.mine || (auth.user && r.author_id === auth.user.id));
+        loc.rep = Math.max(loc.rep, Number(c.rep) || 0);
+        if (c.editedAt) loc.editedAt = c.editedAt;
+        seen[c.comment_id] = 1;
+        out.push(loc);
+      } else out.push(c);                      // 기기에만 있던 예전 미리보기 댓글
+    });
+    (rows || []).forEach(function (r) {
+      if (!r || r.comment_id == null || seen[r.comment_id]) return;
+      var loc2 = cloudCommentToLocal(r);
+      loc2.mine = !!(auth.user && r.author_id === auth.user.id);
+      out.push(loc2);
+    });
+    sortCommentsAsc(out);
+    writeJson(commentKey(signalId), out);
+    return out;
+  }
+  function upsertLocalCloudComment(signalId, row, mine) {
+    if (!row || row.comment_id == null) return null;
+    var arr = readComments(signalId);
+    var loc = cloudCommentToLocal(row);
+    loc.mine = !!mine;
+    var idx = -1;
+    for (var i = 0; i < arr.length; i++) if (arr[i] && arr[i].comment_id === row.comment_id) { idx = i; break; }
+    if (idx >= 0) {
+      loc.rep = Math.max(loc.rep, Number(arr[idx].rep) || 0);
+      loc.mine = !!(loc.mine || arr[idx].mine);
+      if (arr[idx].editedAt) loc.editedAt = arr[idx].editedAt;
+      arr[idx] = loc;
+    } else arr.push(loc);
+    sortCommentsAsc(arr);
+    writeJson(commentKey(signalId), arr);
+    return loc;
+  }
+  function findSignalIdByCommentId(cid) {
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf(LS.cmt) !== 0) continue;
+        var arr = readJson(k, []);
+        if (!Array.isArray(arr)) continue;
+        for (var j = 0; j < arr.length; j++) if (arr[j] && arr[j].comment_id === cid) return k.slice(LS.cmt.length);
+      }
+    } catch (e) {}
+    return '';
+  }
+  function afterCommentsChanged(signalId) {
+    var it = itemById[signalId];
+    if (it && selectedId === signalId) updateCommentCount(it);
+    if (sheetMode === 'detail' && selectedId === signalId && sheetTab === 'comments') renderComments();
+    if (sheetMode === 'mycmt') renderMyComments();
+    if (sheetMode === 'my') renderMyPane();
+  }
+  var cloudCmtAt = {}, cloudCmtFlight = {};
+  function loadCloudComments(signalId, force) {
+    if (!sb || !signalId) return Promise.resolve(false);
+    var now = Date.now();
+    if (!force && cloudCmtAt[signalId] && now - cloudCmtAt[signalId] < 12000) return Promise.resolve(false);
+    if (cloudCmtFlight[signalId]) return cloudCmtFlight[signalId];
+    cloudCmtAt[signalId] = now;
+    var p;
+    try {
+      p = Promise.resolve(sb.from('signal_comments')
+        .select('comment_id,signal_id,author_id,author_nick,body,moderation_status,report_count,created_at')
+        .eq('signal_id', signalId).eq('moderation_status', 'visible')
+        .order('created_at', { ascending: true })).then(function (res) {
+          delete cloudCmtFlight[signalId];
+          if (!res || res.error) { cloudCmtAt[signalId] = 0; return false; }
+          mergeCloudComments(signalId, res.data || []);
+          afterCommentsChanged(signalId);
+          return true;
+        }, function () { delete cloudCmtFlight[signalId]; cloudCmtAt[signalId] = 0; return false; });
+    } catch (e) { delete cloudCmtFlight[signalId]; return Promise.resolve(false); }
+    cloudCmtFlight[signalId] = p;
+    return p;
+  }
+  /* Realtime postgres_changes(signal_comments) — 다른 사람의 새 제보·수정·삭제·숨김을 새로고침 없이 반영 */
+  function applyRemoteComment(payload) {
+    var ev = payload && payload.eventType;
+    var row = (payload && payload.new) || null;
+    var old = (payload && payload.old) || null;
+    var sid = (row && row.signal_id) || '';
+    if (!sid && old && old.comment_id != null) sid = findSignalIdByCommentId(old.comment_id) || '';
+    if (!sid) return;
+    if (ev === 'INSERT' || ev === 'UPDATE') {
+      if (!row || row.comment_id == null) return;
+      var mine = !!(auth.user && row.author_id === auth.user.id);
+      if (row.moderation_status && row.moderation_status !== 'visible') {
+        var arr0 = readComments(sid);
+        var kept = arr0.filter(function (x) { return !(x && x.comment_id === row.comment_id); });
+        if (kept.length !== arr0.length) { writeJson(commentKey(sid), kept); afterCommentsChanged(sid); }
+        return;
+      }
+      upsertLocalCloudComment(sid, row, mine);
+      afterCommentsChanged(sid);
+      if (ev === 'INSERT' && !mine && selectedId === sid) toast((row.author_nick || '이웃') + ' 님이 제보를 남겼어요');
+      return;
+    }
+    if (ev === 'DELETE') {
+      if (!old || old.comment_id == null) return;
+      var arr = readComments(sid);
+      var left = arr.filter(function (x) { return !(x && x.comment_id === old.comment_id); });
+      if (left.length !== arr.length) { writeJson(commentKey(sid), left); afterCommentsChanged(sid); }
+    }
+  }
   function visibleComment(c) {
     return !!c && !c.hidden && c.moderation_status !== 'hidden_pending_review' && c.moderation_status !== 'removed';
   }
@@ -2602,6 +2741,7 @@
       list.appendChild(item);
     });
   }
+  var cmtBusy = false;
   function submitComment(e) {
     if (e && e.preventDefault) e.preventDefault();
     var it = selectedId ? itemById[selectedId] : null;
@@ -2623,19 +2763,51 @@
       msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = '같은 교차로에는 15초에 한 번만 제보할 수 있어요.';
       return;
     }
-    arr.push({
-      id: 'm' + now + Math.floor(Math.random() * 1000), nick: currentNick() || '이웃', text: text, at: now,
-      mine: true, author_id: (auth && auth.user && auth.user.id) || '', rep: 0
+    if (cmtBusy) return;
+    if (!sb || !auth.user) {
+      msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = '지금은 서버에 연결할 수 없어 제보를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      return;
+    }
+    /* 진짜 클라우드 저장: signal_comments 에 insert → 서버가 돌려준 comment_id 를 로컬에도 반영(수정·삭제가 DB 와 이어짐) */
+    cmtBusy = true;
+    var btn = $('cmtSend'); if (btn) btn.disabled = true;
+    msg.hidden = false; msg.className = 'cmt-msg'; msg.textContent = '제보를 저장하고 있어요…';
+    var nick = String(currentNick() || auth.nick || '이웃').slice(0, 20);
+    var p;
+    try {
+      p = Promise.resolve(sb.from('signal_comments').insert({
+        signal_id: it.id, author_id: auth.user.id, author_nick: nick, body: text
+      }).select('comment_id,signal_id,author_id,author_nick,body,moderation_status,report_count,created_at').single());
+    } catch (err) { p = Promise.reject(err); }
+    p.then(function (r) {
+      cmtBusy = false; if (btn) btn.disabled = false;
+      if (!r || r.error || !r.data) {
+        var er = (r && r.error) || {};
+        var em = String(er.message || '');
+        var code = String(er.code || '');
+        var honest;
+        if (/RATE_LIMITED/i.test(em)) honest = em.replace(/^[\s\S]*RATE_LIMITED:\s*/i, '').trim() || '같은 교차로에는 15초에 한 번만 제보할 수 있어요. 잠시 후 다시 시도해 주세요.';
+        else if (code === '42501' || /row-level security|permission denied/i.test(em)) honest = '제보를 저장하지 못했어요 · 로그인 상태를 확인한 뒤 다시 시도해 주세요.';
+        else if (/violates|constraint|check/i.test(em)) honest = '제보 내용이 서버 규칙에 맞지 않아 저장되지 않았어요. 내용을 바꿔 다시 시도해 주세요.';
+        else honest = '네트워크 문제로 제보를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = honest;
+        toast('제보를 저장하지 못했어요');
+        return;
+      }
+      upsertLocalCloudComment(it.id, r.data, true);
+      rememberSig(it);
+      input.value = '';
+      msg.hidden = false; msg.className = 'cmt-msg ok'; msg.textContent = '제보를 남겼어요. 모두에게 실시간으로 보여요.';
+      cmtEdit = null; cmtDel = null; commentNotice = ''; cmtEditErr = '';
+      updateCommentCount(it);
+      if (sheetMode === 'detail' && sheetTab === 'comments') renderComments();
+      if ($('sheetMy')) renderMyPane();
+      addActivity((it.title || '교차로') + '에 현장 제보: ' + text.slice(0, 28));
+    }, function () {
+      cmtBusy = false; if (btn) btn.disabled = false;
+      msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = '네트워크 문제로 제보를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      toast('제보를 저장하지 못했어요');
     });
-    writeJson(commentKey(it.id), arr);
-    rememberSig(it);
-    input.value = '';
-    msg.hidden = false; msg.className = 'cmt-msg ok'; msg.textContent = '제보를 남겼어요. (클라이언트 1차 필터 통과 · AI 2차 필터 연동 준비됨)';
-    updateCommentCount(it);
-    commentNotice = ''; cmtEdit = null; cmtDel = null;
-    renderComments();
-    if ($('sheetMy')) renderMyPane();
-    addActivity((it.title || '교차로') + '에 현장 제보: ' + text.slice(0, 28));
   }
 
   /* ─────────── 즐겨찾기 ─────────── */
@@ -4314,7 +4486,8 @@
     if (alertArmed && rem > 0 && rem <= 5000) { alertArmed = false; fireAlert(); }
   }
   function shareUrlFor(it) {
-    return location.origin + location.pathname + '?lat=' + it.lat.toFixed(6) + '&lng=' + it.lon.toFixed(6) + '&id=' + encodeURIComponent(it.id);
+    /* 짧은 공유 링크: ?signal=<id> (예전 ?lat&lng&id=… 링크도 계속 열린다) */
+    return location.origin + location.pathname + '?signal=' + encodeURIComponent(it.id);
   }
   function fallbackCopy(text) {
     try {
@@ -4340,35 +4513,141 @@
       else toast('링크를 복사하지 못했어요 · 주소창의 주소를 복사해 주세요');
     });
   }
+  /* ─────────── 공유 링크(딥링크) ───────────
+     · 새 형식: ?signal=<id>  (짧은 링크)
+     · 예전 형식 호환: ?lat=&lng=&id=<id>  ·  좌표만 있는 ?lat=&lng= 링크는 그 위치로 이동만 한다.
+     · ID 접두사에 시군구 코드가 들어 있다: osm-<코드>-… · tgis-<코드>-… · cw-<코드>-… · sg-<코드>-…
+       (레거시 c-·s-·o- 는 지역 코드 'eco', api-ulsan-* 는 울산 남구 31140)
+     · 시군구 bbox 는 사각형이라 서로 겹친다 → 좌표로 지역을 추측하면 이웃 시군구로 잘못 가기 쉬움.
+       그래서 가능하면 항상 ID에서 지역을 뽑고, 좌표 추정은 ID에 코드가 없는 경우(서울 보행 시드·옛 좌표 링크)에만 쓴다. */
+  function regionCodeFromSignalId(id) {
+    if (!id) return '';
+    var m = String(id).match(/^(?:osm|tgis|cw|sg)-([A-Za-z0-9]+)-/);
+    if (m && REGION_BY_CODE[m[1]]) return m[1];
+    if (/^[cso]-/.test(id) && REGION_BY_CODE['eco']) return 'eco';
+    if (/^api-ulsan-/.test(id) && REGION_BY_CODE['31140']) return '31140';
+    return '';
+  }
+  /* 점을 포함하는 지역들 중 '지역 중심'이 가장 가까운 곳 (bbox 면적 비교보다 경계 부근에서 정확) */
+  function guessRegionForPoint(lat, lon) {
+    if (!isNum(lat) || !isNum(lon) || !REGIONS || !REGIONS.length) return null;
+    var pool = REGIONS.filter(function (r) { return bboxContains(r, lat, lon); });
+    if (!pool.length) pool = REGIONS;
+    var best = null, bd = Infinity;
+    for (var i = 0; i < pool.length; i++) {
+      var r = pool[i];
+      if (!r.center) continue;
+      var d = haversine(lat, lon, r.center[0], r.center[1]);
+      if (d < bd) { bd = d; best = r; }
+    }
+    return best;
+  }
+  function parseDeepLink() {
+    var q;
+    try { q = new URLSearchParams(location.search); } catch (e) { return null; }
+    var id = String(q.get('signal') || q.get('id') || '').trim();
+    var latS = q.get('lat'), lngS = q.get('lng');
+    var lat = (latS == null || latS === '') ? NaN : parseFloat(latS);
+    var lng = (lngS == null || lngS === '') ? NaN : parseFloat(lngS);
+    var hasLL = isNum(lat) && isNum(lng);
+    if (!id && !hasLL) return null;
+    return { id: id, lat: hasLL ? lat : null, lng: hasLL ? lng : null };
+  }
+  function deepLinkNotFound() {
+    if (deepLinkState.status === 'opened') return;
+    deepLinkState.status = 'not-found';
+    toast('해당 신호등을 찾지 못했어요');
+  }
+  /* 공유된 ID의 실제 항목을 찾는다. 샤드 파싱은 즉시, 서울 보행 시드·울산 실시간은 비동기라 잠깐 기다린다. */
+  function resolveSharedSignal(d, done) {
+    var id = d.id;
+    var settled = false;
+    function finish(it) { if (settled) return; settled = true; done(it || null); }
+    if (!id) { finish(null); return; }
+    if (itemById[id]) { finish(itemById[id]); return; }
+    if (/^api-seoul-/.test(id)) {
+      var t0 = Date.now();
+      (function waitPed() {
+        if (itemById[id]) return finish(itemById[id]);
+        if (Date.now() - t0 > 3000) return finish(null);
+        setTimeout(waitPed, 80);
+      })();
+      return;
+    }
+    if (/^api-ulsan-/.test(id)) {
+      var fin = function () { finish(itemById[id] || null); };
+      if (LIVE.loading && LIVE.loading.then) LIVE.loading.then(fin, fin);
+      else setTimeout(fin, 1200);
+      return;
+    }
+    var code = regionCodeFromSignalId(id);
+    if (!code && d.lat != null) { var rr = guessRegionForPoint(d.lat, d.lng); if (rr) code = rr.code; }
+    if (!code) { finish(null); return; }
+    getShard(code).then(function () { finish(itemById[id] || null); }, function () { finish(null); });
+  }
+  /* 찾은 신호등을 화면에 띄운다: 숨은 유형 필터 자동 ON → 지역 포커스 → 선택·상세 시트 → L4 확대 + 시트 높이 보정 센터 */
+  function openSharedSignal(it) {
+    if (!it || !mapReady || !map) return;
+    deepLinkState.status = 'opened';
+    deepLinkState.region = it.region || '';
+    if (it.layer && Object.prototype.hasOwnProperty.call(filt, it.layer) && !filt[it.layer]) {
+      filt[it.layer] = true;     // 무신호 횡단보도 · 서울 보행신호 · 울산 차량신호는 기본 OFF → 공유 링크로 들어오면 자동 ON
+      syncChipUI();
+    }
+    var code = (it.region && REGION_BY_CODE[it.region] && !it.vehicleLive) ? it.region : '';
+    if (!code) { var rr = guessRegionForPoint(it.lat, it.lon); if (rr && REGION_BY_CODE[rr.code]) code = rr.code; }   // 서울 보행 시드· 울산 실시간은 시군구 코드가 없거나 고정값이라 좌표로 추정
+    if (code && REGION_BY_CODE[code]) {
+      focusCode = code; deepLinkState.region = code;
+      liveBannerHidden = false;
+      syncRegionChipUI(); updateLiveBanner();
+    }
+    var ready = code ? getShard(code).catch(function () {}) : Promise.resolve();
+    ready.then(function () {
+      if (deepLinkState.status !== 'opened') return;
+      if (!itemById[it.id]) { deepLinkNotFound(); return; }
+      selectItem(it.id, { pan: false, snap: 'mid' });
+      if (viewMode === 'shards') rebuildActiveMarkers();
+      centerMapOnPoint(it.lat, it.lon, 4);
+      scheduleViewport(80);
+      /* 바텀 시트가 올라오는 전환이 끝난 뒤(약 .3s) 실제 시트 높이로 한 번 더 보정 → 마커가 시트에 가리지 않음 */
+      setTimeout(function () {
+        if (selectedId !== it.id) return;
+        if (code && REGION_BY_CODE[code] && focusCode !== code) { focusCode = code; syncRegionChipUI(); }
+        centerMapOnPoint(it.lat, it.lon, null);
+        scheduleViewport(60);
+        if (viewMode === 'shards') rebuildActiveMarkers();
+      }, 430);
+    });
+  }
   function handleDeepLink() {
     if (deepLinkHandled) return; deepLinkHandled = true;
-    var q;
-    try { q = new URLSearchParams(location.search); } catch (e) { return; }
-    var id = q.get('id') || '';
-    var lat = parseFloat(q.get('lat')), lng = parseFloat(q.get('lng'));
-    if (!id && !(isNum(lat) && isNum(lng))) return;
-    var code = '';
-    if (id) {
-      var mm = id.match(/^(?:cw|sg)-([a-zA-Z0-9]+)-/);
-      if (mm && REGION_BY_CODE[mm[1]]) code = mm[1];
-      else if (/^[cso]-/.test(id) && REGION_BY_CODE['eco']) code = 'eco';
-    }
-    if (!code && isNum(lat) && isNum(lng)) { var rr = nearestRegionFor(lat, lng); if (rr) code = rr.code; }
-    var la = isNum(lat) ? lat : (code && REGION_BY_CODE[code] ? REGION_BY_CODE[code].center[0] : null);
-    var ln = isNum(lng) ? lng : (code && REGION_BY_CODE[code] ? REGION_BY_CODE[code].center[1] : null);
-    if (la != null && ln != null) {
-      if (code && REGION_BY_CODE[code]) { focusCode = code; liveBannerHidden = false; syncRegionChipUI(); updateLiveBanner(); }
-      centerMapOnPoint(la, ln, 4);
+    var d = parseDeepLink();
+    if (!d) return;
+    deepLinkState.id = d.id || '';
+    deepLinkState.status = 'pending';
+    deepLinkStartedAt = Date.now();
+    /* 좌표만 있는 옛 링크: 그 위치로 이동만 (선택 없음) */
+    if (!d.id) {
+      var rr0 = guessRegionForPoint(d.lat, d.lng);
+      if (rr0 && REGION_BY_CODE[rr0.code]) {
+        focusCode = rr0.code; liveBannerHidden = false; syncRegionChipUI(); updateLiveBanner();
+        getShard(rr0.code).then(function () { scheduleViewport(60); }).catch(function () {});
+      }
+      centerMapOnPoint(d.lat, d.lng, 4);
       scheduleViewport(80);
+      deepLinkState.status = 'coords';
+      return;
     }
-    if (code) getShard(code).then(function () { scheduleViewport(60); }).catch(function () {});
-    if (id) {
-      var tries = 0;
-      (function waitOpen() {
-        if (itemById[id]) { selectItem(id, { pan: true, snap: 'mid' }); return; }
-        if (++tries <= 60) setTimeout(waitOpen, 150);
-      })();
-    }
+    var guard = setInterval(function () {
+      if (deepLinkState.status !== 'pending') { clearInterval(guard); guard = 0; return; }
+      if (Date.now() - deepLinkStartedAt >= 12000) { clearInterval(guard); guard = 0; deepLinkNotFound(); }
+    }, 400);
+    resolveSharedSignal(d, function (it) {
+      if (guard) { clearInterval(guard); guard = 0; }
+      if (deepLinkState.status === 'not-found' || deepLinkState.status === 'opened') return;
+      if (!it) { deepLinkNotFound(); return; }
+      openSharedSignal(it);
+    });
   }
   /* ─────────── AI 도우미 (초록불 도우미 · Workers AI /api/ai/help) ─────────── */
   var assistOpen = false;
@@ -4915,6 +5194,38 @@
     if (prefill) $('asTicketType').value = prefill;
     $('asTicketDesc').focus();
   }
+  var ticketBusy = false;
+  function finishTicket(t, outcome, err) {
+    /* outcome: 'cloud' 서버 접수 완료 · 'local' 비로그인/미설정으로 기기에만 · 'failed' 서버 전송 실패로 기기에만 */
+    var head, tail, toastTxt, botTxt;
+    if (outcome === 'cloud') {
+      t.status = '접수 완료';
+      head = '문의가 접수됐어요. 접수 번호를 꼭 보관해 주세요.';
+      tail = '접수 완료 — 운영자에게 전달됐어요.';
+      botTxt = '문의 접수 완료 · ' + t.no;
+    } else if (outcome === 'failed') {
+      t.status = '로컬 보관(전송 실패)';
+      head = '운영 서버로 보내지 못했어요. 이 기기에만 보관했어요.';
+      tail = '전송 실패 — 기기에만 보관했어요. 잠시 후 다시 접수해 주세요.';
+      botTxt = '문의를 서버로 보내지 못했어요 · 기기에만 보관했어요';
+    } else {
+      t.status = '접수(로컬)';
+      head = '문의가 기기에 접수됐어요. 로그인하면 운영 서버로도 전달돼요.';
+      tail = '기기에만 보관됨 — 로그인하면 운영 서버로 접수됩니다.';
+      botTxt = '문의 접수 완료(기기 저장) · ' + t.no;
+    }
+    var arr = getTickets(); arr.unshift(t); writeJson(LS.tickets, arr);
+    $('assistTicket').hidden = true;
+    $('asTicketDesc').value = '';
+    $('asTicketMsg').hidden = true;
+    var card = ce('div', 'ticket-card');
+    card.appendChild(ce('b', '', t.no));
+    card.appendChild(document.createTextNode('\n유형: ' + t.type + ' · 대상: ' + (t.signalId || '선택 없음') + (t.region ? ' (' + t.region + ')' : '') + '\n' + t.desc + '\n' + tail));
+    var m = assistMsg('bot', head, { src: currentSourceText() });
+    m.appendChild(card);
+    addActivity('오류·수정 문의 접수 ' + t.no + ' (' + t.type + ')');
+    toast(botTxt);
+  }
   function submitTicket(e) {
     if (e && e.preventDefault) e.preventDefault();
     var type = $('asTicketType').value;
@@ -4923,6 +5234,7 @@
     if (desc.length < 3) { msg.hidden = false; msg.textContent = '설명을 세 글자 이상 적어 주세요.'; return; }
     var chk = moderateText(desc, { maxLen: 120 });
     if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { msg.hidden = false; msg.textContent = chk.reason; return; }
+    if (ticketBusy) return;
     var now = new Date();
     var rand = '';
     var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -4934,17 +5246,29 @@
       no: no, type: type, desc: desc, signalId: it ? it.id : '', region: r ? r.label.replace(' (실시간 데모)', '') : '',
       createdAt: now.toISOString(), status: '접수(로컬)'
     };
-    var arr = getTickets(); arr.unshift(t); writeJson(LS.tickets, arr);
-    $('assistTicket').hidden = true;
-    $('asTicketDesc').value = '';
-    msg.hidden = true;
-    var card = ce('div', 'ticket-card');
-    card.appendChild(ce('b', '', no));
-    card.appendChild(document.createTextNode('\n유형: ' + type + ' · 대상: ' + (t.signalId || '선택 없음') + (t.region ? ' (' + t.region + ')' : '') + '\n' + desc + '\n접수 완료 — 운영 서버 연결 시 자동 전송됩니다.'));
-    var m = assistMsg('bot', '문의가 접수됐어요. 접수 번호를 꼭 보관해 주세요.', { src: currentSourceText() });
-    m.appendChild(card);
-    addActivity('오류·수정 문의 접수 ' + no + ' (' + type + ')');
-    toast('문의 접수 완료 · ' + no);
+    /* 로그인 상태면 진짜 DB(support_tickets)로 접수 — 관리자 콘솔이 실시간 구독 중 */
+    if (sb && auth.user) {
+      ticketBusy = true;
+      var sendBtn = $('asTicketSend'); if (sendBtn) sendBtn.disabled = true;
+      msg.hidden = false; msg.textContent = '접수하고 있어요…';
+      var p;
+      try {
+        p = Promise.resolve(sb.from('support_tickets').insert({
+          ticket_no: no, user_id: auth.user.id, ticket_type: type, description: desc,
+          signal_id: it ? it.id : null, region: t.region || null, status: 'open'
+        }));
+      } catch (err) { p = Promise.reject(err); }
+      p.then(function (res) {
+        ticketBusy = false; if (sendBtn) sendBtn.disabled = false;
+        if (res && res.error) { finishTicket(t, 'failed', res.error); return; }
+        finishTicket(t, 'cloud', null);
+      }, function (err) {
+        ticketBusy = false; if (sendBtn) sendBtn.disabled = false;
+        finishTicket(t, 'failed', err);
+      });
+      return;
+    }
+    finishTicket(t, 'local', null);
   }
   /* 로컬 규칙 도우미 — Worker 실패·오프라인·한도 초과 시 폴백(배지: 기본 안내) 및 빠른 버튼 응답 */
   function answerAssistant(text, opts) {
@@ -5158,6 +5482,7 @@
       cloudChannel = sb.channel('eco-signal-live')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_states' }, function (payload) { onRemoteState(payload); })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, function (payload) { onRemoteSetting(payload); })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_comments' }, function (payload) { applyRemoteComment(payload); })
         .subscribe(function (status) { CFG.live = (status === 'SUBSCRIBED'); });
     } catch (e) { cloudChannel = null; }
   }
@@ -5956,6 +6281,7 @@
         activeCount: activeItems.length, bubbleCount: bubbles.length,
         loadedCodes: desiredCodes.filter(function (c) { return !!markersByCode[c]; }), shardCache: shardCache.size,
         selectedId: selectedId, sheetOpen: sheetOpen, tab: sheetTab, sheetSnap: sheetSnap, sheetMode: sheetMode,
+        deepLink: { status: deepLinkState.status, id: deepLinkState.id, region: deepLinkState.region },
         homeSeg: homeSeg, nearFilter: nearFilter, focusCode: focusCode,
         rotDeg: rotDeg, searchOpen: searchOpen, assistOpen: assistOpen,
         aiEnabled: LIVE.enabled, aiUsage: aiHelpUsage().n, aiDailyMax: AI_HELP_DAILY_MAX, aiLastKind: aiHelp.lastKind, aiInflight: aiHelp.inflight,
@@ -6119,6 +6445,9 @@
     remoteSetting: function (row) { onRemoteSetting({ new: row }); },
     // 검증용: 실시간 signal_states 변경 페이로드를 그대로 흘려 넣어 본다(원격 행 형태).
     remoteState: function (row) { onRemoteState({ new: row }); },
+    /* 검증용: signal_comments 실시간 이벤트 페이로드를 그대로 흘려 넣어 본다 · 로컬 댓글 캐시 읽기 */
+    remoteComment: function (payload) { applyRemoteComment(payload); },
+    cloudComments: function (id) { return readComments(id || selectedId); },
     search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); }
   };
 })();
