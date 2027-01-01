@@ -8,7 +8,7 @@ data.go.kr 표준데이터 2종(무로그인 다운로드)을 내려받아
 
   - 15028201 전국횡단보도표준데이터  -> cw-* (횡단보도)
   - 15028198 전국신호등표준데이터    -> sg-* (좌표 5자리 반올림 그룹 = 신호등 지점)
-  - data/eco-legacy.json (기존 에코시티 data.json 원문 그대로) -> 전주 에코시티 레거시 보존 (c-*/s-*/o-* 100% 보존)
+  - data/eco-legacy.json (기존 data.json 원문, 라벨·메타만 중립화) -> 전북 전주시 덕진구 보완 자료 보존 (c-*/s-*/o-* 100% 보존)
 
 출력:
   data/index.json
@@ -43,7 +43,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent                      # web-apps/eco-signal (배포 저장소)
 WS = ROOT.parent.parent                 # /workspace
 OUT_DATA = ROOT / 'data'
-# 에코시티 레거시 원본: 이 저장소가 eco-signal 로 덮어써진 뒤에는 data/eco-legacy.json 이 원본이다.
+# 전주시 보완 자료 원본: 이 저장소가 전국판으로 덮어써진 뒤에는 data/eco-legacy.json 이 원본이다.
 # (덮어쓰기 전 kr-signal 개발 폴더에서는 형제 폴더의 기존 eco-signal/data.json 을 쓴다.)
 ECO_SRC = (OUT_DATA / 'eco-legacy.json') if (OUT_DATA / 'eco-legacy.json').is_file() else (ROOT.parent / 'eco-signal' / 'data.json')
 RAW_DIR = WS / 'tmp-krsignal' / 'raw'
@@ -584,7 +584,7 @@ def build(keep_raw=False):
             'note': '실시간 API 잠금 데모 1건 (시뮬레이션)',
         })
 
-    # ── 에코시티 레거시 보존 ──
+    # ── 전주시 보완 자료(전북 2021 + OSM) 보존 ──
     eco = json.loads(ECO_SRC.read_text(encoding='utf-8'))
     eco_dst = OUT_DATA / 'eco-legacy.json'
     if ECO_SRC.resolve() != eco_dst.resolve():
@@ -595,7 +595,7 @@ def build(keep_raw=False):
     eco_region = {
         'code': '52113',   # 전북특별자치도 전주시 덕진구
         'sido': '전북특별자치도', 'sigungu': '전주시 덕진구',
-        'label': '전주 에코시티(시범)',
+        'label': '전북 전주시',
         'bbox': [eco['meta']['bbox']['latMin'], eco['meta']['bbox']['lonMin'],
                  eco['meta']['bbox']['latMax'], eco['meta']['bbox']['lonMax']],
         'center': [eco['meta']['center']['lat'], eco['meta']['center']['lon']],
@@ -608,7 +608,7 @@ def build(keep_raw=False):
         'shard': 'eco-legacy.json',
         'bytes': eco_bytes,
         'baseDate': '2021-09-30',
-        'note': '기존 에코시티 데이터(전북 공식 2021 + OSM 보완 10곳) 그대로 보존 · c-*/s-*/o-* ID 호환',
+        'note': '전북 공식 2021 자료 + OSM 보완 10곳 · c-*/s-*/o-* ID 체계 유지',
     }
     # 같은 코드(52113)의 표준데이터가 있으면 병합하지 않고 별도 유지(표준데이터에 전주시는 0건)
     duplicate = [r for r in regions if r['code'] == '52113']
@@ -662,7 +662,7 @@ def build(keep_raw=False):
                              'license': '이용허락범위 안내(공공데이터법 자유 이용 · 출처표시 권장)'},
             'legacySource': {'name': '전북특별자치도 횡단보도·신호등 현황 2021 + OSM 보완',
                              'license': '공공저작물 출처표시·상업적 이용금지(제2유형) / © OpenStreetMap contributors (ODbL)'},
-            'note': '표준데이터는 지자체 제출 현황이라 지역별 커버리지 차이가 있습니다(서울 동작구만·부산/대구/전주 0건 등). 에코시티는 기존 2021 전북 자료를 그대로 보존합니다.',
+            'note': '표준데이터는 지자체 제출 현황이라 지역별 커버리지 차이가 있습니다(서울 동작구만·부산/대구 0건 등). 전북 전주시는 기존 2021 전북 자료와 OSM 보완으로 함께 수록합니다.',
         },
         'totals': {
             'regions': len(regions),
@@ -678,7 +678,7 @@ def build(keep_raw=False):
         'coverageBySido': sido_cov,
         'coverageGaps': {
             'missingSido': ['부산광역시', '대구광역시'],
-            'note': '표준데이터는 지자체 제출 현황이라 지역 편차가 큽니다. 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이며 전주 에코시티는 기존 전북 2021 자료로 보존합니다.',
+            'note': '표준데이터는 지자체 제출 현황이라 지역 편차가 큽니다. 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이며 전주시는 기존 전북 2021 자료와 OSM 보완으로 수록합니다.',
         },
         'sido': sido_list,
         'regions': regions,
@@ -738,7 +738,7 @@ def build(keep_raw=False):
         'coverageBySido': per_sido,
         'coverageGaps': {
             'wholeSidoMissingInStandard': ['부산광역시', '대구광역시'],
-            'note': '전북특별자치도는 군산·진안·무주만 표준데이터에 있고 전주시(에코시티)는 기존 전북 2021 자료로 보존. 서울은 동작구만, 인천은 1개 구, 제주는 1개 시 등 지역 편차 큼.',
+            'note': '전북특별자치도는 군산·진안·무주 중심이고 전주시는 기존 전북 2021 자료로 수록. 서울은 동작구만, 인천은 1개 구, 제주는 1개 시 등 지역 편차 큼.',
         },
         'unmatchedRegions': [{'sido': k[0], 'sgg': k[1], 'rows': v} for k, v in resolver.unmatched.most_common(30)],
         'invalidCoords': {'cw': sum(1 for r in cw_rows if not valid_coord(num(r.get('LATITUDE'), 0), num(r.get('LONGITUDE'), 0))),

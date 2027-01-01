@@ -92,7 +92,7 @@ insert into public.locked_signal_prefixes(prefix, source) values
   ('api-',            '공식 실시간 API 연동 신호(전체 접두사)')
 on conflict (prefix) do nothing;
 
--- 예시: 개별 에코시티 신호를 나중에 공식 API와 매핑할 때
+-- 예시: 개별 신호를 나중에 공식 API와 매핑할 때
 -- insert into public.locked_signal_ids(id, source) values ('c-6435', '울산 C-ITS 매핑')
 -- on conflict (id) do nothing;
 

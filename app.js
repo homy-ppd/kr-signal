@@ -1,6 +1,6 @@
 /* 초록불 지도 — 전국 보행신호 지도 (정적 웹앱)
  * 데이터: data.go.kr 전국횡단보도표준데이터(15028201) · 전국신호등표준데이터(15028198)
- *        + 전주 에코시티 기존 자료(전북 2021 + OSM 보완, data/eco-legacy.json)
+ *        + 전북 전주시 덕진구 보완 자료(전북 2021 + OSM 보완, data/eco-legacy.json)
  * 지도: Kakao Maps SDK (appkey 자리표시자는 배포 시 주입) · 360° 회전 스테이지
  * 저장: Supabase(설정 시) 또는 로컬 미리보기(내 폰 저장)
  */
@@ -598,7 +598,13 @@
       .replace(/(특별자치시|특별자치도|광역시|도)$/, '');
   }
   function regionShortLabel(r) {
-    if (r.legacy) return '에코시티';
+    if (r.legacy) {
+      var lg = String(r.label || '').replace(/\s*\(.*?\)\s*/g, '').trim();
+      var sds0 = sidoShort(r.sido);
+      if (sds0 && lg.indexOf(sds0) === 0) lg = lg.slice(sds0.length).trim();
+      lg = lg.replace(/\s*(특별자치시|특별자치도|광역시|시|군|구)$/, '').trim();
+      if (lg) return lg;
+    }
     var g = String(r.sigungu || r.label || '').trim();
     var s = g.replace(/^(.+?)(시|군)\s+(.+?)(구)$/, '$1 $3');
     s = s.replace(/\s*(특별자치시|특별자치도|광역시|시|군|구)$/, '').trim();
@@ -667,8 +673,8 @@
     var list = cands.filter(function (r) {
       return r.center[0] >= b.latMin - 0.05 && r.center[0] <= b.latMax + 0.05 && r.center[1] >= b.lonMin - 0.05 && r.center[1] <= b.lonMax + 0.05;
     }).sort(function (a, c) {
-      var pa = (a.legacy ? 1e9 : 0) + (a.lockedDemo ? 5e8 : 0) + a.total;
-      var pc = (c.legacy ? 1e9 : 0) + (c.lockedDemo ? 5e8 : 0) + c.total;
+      var pa = (a.lockedDemo ? 5e8 : 0) + a.total;
+      var pc = (c.lockedDemo ? 5e8 : 0) + c.total;
       return pc - pa;
     });
     if (list.length > 60) list = list.slice(0, 60);
@@ -885,7 +891,7 @@
       searchEntries.push({
         type: 'region', code: r.code, label: regionCleanLabel(r), sub: r.sido + ' ' + r.sigungu,
         cnt: r.total, locked: !!r.locked, demo: !!(r.locked && r.lockedDemo), legacy: !!r.legacy,
-        keys: (r.label + ' ' + r.sido + ' ' + r.sigungu + (r.legacy ? ' 에코시티 전주' : '') + (r.lockedDemo ? ' 실시간 연동 예시 울산' : '')).toLowerCase().replace(/\s+/g, '')
+        keys: (r.label + ' ' + r.sido + ' ' + r.sigungu + (r.lockedDemo ? ' 실시간 연동 예시 울산' : '')).toLowerCase().replace(/\s+/g, '')
       });
     });
   }
@@ -893,7 +899,7 @@
     var q = String(query || '').toLowerCase().replace(/\s+/g, '');
     var list;
     if (!q) {
-      var picks = ['eco', '11590', '30200', '31140', '41110', '52130'];
+      var picks = ['30200', '41110', '52130', '31140', '11590'];
       list = [searchEntries[0]];
       picks.forEach(function (code) {
         var e = searchEntries.filter(function (x) { return x.code === code; })[0];
@@ -910,7 +916,6 @@
         var as = a.label.toLowerCase().replace(/\s+/g, '').indexOf(q) === 0 ? 0 : 1;
         var bs = b.label.toLowerCase().replace(/\s+/g, '').indexOf(q) === 0 ? 0 : 1;
         if (as !== bs) return as - bs;
-        if (a.legacy !== b.legacy) return a.legacy ? -1 : 1;
         return b.cnt - a.cnt;
       });
       list = list.slice(0, 9);
@@ -921,7 +926,7 @@
     if (!list.length) {
       var empty = ce('div', 'sdi-empty');
       empty.appendChild(ce('b', '', '검색 결과가 없어요.'));
-      empty.appendChild(document.createTextNode(' 시·군·구 이름(예: 유성구, 동작구, 에코시티)으로 찾아보세요.'));
+      empty.appendChild(document.createTextNode(' 시·군·구 이름(예: 유성구, 동작구, 수원시)으로 찾아보세요.'));
       drop.appendChild(empty);
     } else {
       list.forEach(function (e, i) {
@@ -1051,11 +1056,11 @@
     clearNode(wrap);
     var mk = function (r) {
       if (!r) return;
-      var b = ce('button', 'rchip' + (r.legacy ? ' eco' : '') + (r.locked ? ' demo' : ''));
+      var b = ce('button', 'rchip' + (r.locked ? ' demo' : ''));
       b.type = 'button';
       b.setAttribute('data-r', r.code);
       b.setAttribute('aria-pressed', 'false');
-      b.appendChild(ce('span', '', r.legacy ? '에코시티' : regionCleanLabel(r)));
+      b.appendChild(ce('span', '', regionCleanLabel(r)));
       b.addEventListener('click', function () { flyToRegion(r.code); });
       wrap.appendChild(b);
     };
@@ -1066,8 +1071,7 @@
     allBtn.appendChild(ce('span', '', '전국'));
     allBtn.addEventListener('click', function () { flyToKorea(); });
     wrap.appendChild(allBtn);
-    mk(REGION_BY_CODE['eco']);
-    ['11590', '30200', '31140', '52130'].forEach(function (c) { mk(REGION_BY_CODE[c]); });
+    ['30200', '41110', '52130', '31140', '11590'].forEach(function (c) { mk(REGION_BY_CODE[c]); });
     syncRegionChipUI();
     updateTopVar();
   }
@@ -2106,7 +2110,7 @@
   }
   var BADGE_DEFS = [
     { id: 'first', name: '첫 발자국', desc: '첫 신호를 맞춤', ico: 'M5 12h3l2-5 4 10 2-5h3' },
-    { id: 'eco', name: '에코시티 신호 지킴이', desc: '에코시티 3곳 이상', ico: 'M12 21s6.5-5.3 6.5-10.4A6.5 6.5 0 0 0 5.5 10.6C5.5 15.7 12 21 12 21Z' },
+    { id: 'eco', name: '동네 신호 지킴이', desc: '한 지역에서 3곳 이상 맞춤', ico: 'M12 21s6.5-5.3 6.5-10.4A6.5 6.5 0 0 0 5.5 10.6C5.5 15.7 12 21 12 21Z' },
     { id: 'full', name: '풀 사이클 마스터', desc: '풀 사이클 3회 이상', ico: 'M4.7 15.1a8.3 8.3 0 1 0 1.35-9.2L3.6 9.6M3.6 4.6v5h5' },
     { id: 'cmt', name: '동네 제보왕', desc: '현장 제보 3개', ico: 'M4.6 5.4h14.8a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H10l-4.4 3.2v-3.2H4.6A1.6 1.6 0 0 1 3 15.2V7a1.6 1.6 0 0 1 1.6-1.6Z' },
     { id: 'ticket', name: '문의 접수 헬퍼', desc: '오류·수정 문의 1회', ico: 'M4 8.5h16v7H4zM8 8.5V6h8v2.5M9 12h6' },
@@ -2291,12 +2295,10 @@
         b1.type = 'button';
         b1.addEventListener('click', function () { if (tracking || watchId != null) stopTracking(true); else startTracking(); });
         acts.appendChild(b1);
-        if (REGION_BY_CODE['eco']) {
-          var b2 = ce('button', 'ne-btn', '에코시티 둘러보기');
-          b2.type = 'button';
-          b2.addEventListener('click', function () { flyToRegion('eco'); });
-          acts.appendChild(b2);
-        }
+        var b2 = ce('button', 'ne-btn', '전국 지도 둘러보기');
+        b2.type = 'button';
+        b2.addEventListener('click', function () { flyToKorea(); });
+        acts.appendChild(b2);
         box.appendChild(acts);
       }
       listEl.appendChild(box);
@@ -2366,7 +2368,7 @@
     if (regEl) {
       clearNode(regEl);
       var picks = [{ code: '', label: '대한민국 전체', total: T.items || 0 }];
-      ['eco', '11590', '30200', '41110', '31140', '52130'].forEach(function (c) {
+      ['30200', '41110', '52130', '31140', '11590'].forEach(function (c) {
         var r = REGION_BY_CODE[c];
         if (!r) return;
         picks.push({ code: r.code, label: regionCleanLabel(r), total: r.total, demo: !!r.lockedDemo });
@@ -2639,7 +2641,6 @@
     var containing = REGIONS.filter(function (r) { return bboxContains(r, lat, lon); });
     if (containing.length) {
       containing.sort(function (a, b) {
-        if (a.legacy !== b.legacy) return a.legacy ? -1 : 1;
         var aa = (a.bbox[2] - a.bbox[0]) * (a.bbox[3] - a.bbox[1]);
         var bb = (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]);
         return aa - bb;
@@ -2963,7 +2964,7 @@
       return;
     }
     if (/(출처|기준일|데이터|공공|통계|커버|어디까지|왜\s?없)/.test(q)) {
-      assistMsg('bot', '데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전주 에코시티 기존 자료 632곳(2021 전북 + OSM 보완)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이에요. 자세한 시도별 현황은 상단 i 버튼에 있어요.', { src: src });
+      assistMsg('bot', '데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전북 전주시 덕진구 보완 자료 632곳(2021 전북 + OSM 보완)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이에요. 자세한 시도별 현황은 상단 i 버튼에 있어요.', { src: src });
       return;
     }
     if (/(오류|신고|문의|수정|틀렸|오입력|누락|제보)/.test(q)) {
@@ -2971,8 +2972,8 @@
       openTicketForm();
       return;
     }
-    if (/(에코시티|전주|세병)/.test(q)) {
-      assistMsg('bot', '에코시티는 기존 「에코시티 신호」 데이터 632곳(횡단보도 556 · 신호등 그룹 66 · OSM 보완 10)을 그대로 보존했어요. 검색창에 「에코시티」를 치거나 주요 지역 칩으로 이동하세요.', { src: src });
+    if (/(전주|전북|덕진)/.test(q)) {
+      assistMsg('bot', '전북 전주시 덕진구에는 전북특별자치도 2021 자료와 OSM 보완 632곳(횡단보도 556 · 신호등 그룹 66 · OSM 보완 10)이 수록돼 있어요. 검색창에 「전주」를 입력해 이동하세요.', { src: src });
       return;
     }
     if (/(회전|나침반|돌려|북쪽)/.test(q)) {
@@ -3043,10 +3044,10 @@
   }
 
   /* ─────────── 클라우드 보정값 읽기 · 실시간 동기화 ───────────
-     예전 에코시티 신호 라이브의 signal_states(공개 읽기)를 그대로 이어받는다.
+     기존 라이브(v3)의 signal_states(공개 읽기)를 그대로 이어받는다.
      · 부팅 후 signal_states 전체를 한 번 읽어 두고(cloudRows)
      · postgres_changes 로 실시간 구독 — 다른 사람이 맞춘 값이 바로 반영된다.
-     기존 보정값(에코시티 c-· s-· o- ID 와 전국 cw-· sg- ID 모두)은 getCfg() 가 클라우드 행을 우선 적용한다. */
+     기존 보정값(초기 c-· s-· o- ID 와 전국 cw-· sg- ID 모두)은 getCfg() 가 클라우드 행을 우선 적용한다. */
   function cloudCfgFromRow(row, def) {
     var g = Number(row.green_sec), r = Number(row.red_sec);
     if (!isFinite(g) || !isFinite(r)) return null;
@@ -3281,12 +3282,12 @@
         cov.appendChild(row);
       }
     });
-    setText($('ipGap'), '표준데이터 공백: 부산·대구 0건 · 서울은 동작구만 · 전북은 군산·진안·무주 중심(전주 에코시티는 기존 2021 자료로 보존) · 인천·제주 등은 일부 시군구만 수록돼 있어요.');
+    setText($('ipGap'), '표준데이터 공백: 부산·대구 0건 · 서울은 동작구만 · 전북은 군산·익산·진안·무주·전주 등 일부 시군구만 수록 · 인천·제주 등은 일부 시군구만 수록돼 있어요.');
     var src = $('ipSources'); clearNode(src);
     var rows = [
       ['전국횡단보도표준데이터 (15028201)', '58,852건 · 최신 기준일 2026-11-19 · 공공데이터포털 이용허락범위 안내(출처표시 권장)'],
       ['전국신호등표준데이터 (15028198)', '78,717행 → 좌표 5자리 그룹 45,212지점 · 최신 기준일 2026-11-25 · 동일 라이선스'],
-      ['전주 에코시티 기존 자료', '632곳(횡단보도 556 · 신호등 66 · OSM 10) · 전북특별자치도 2021(제2유형) + © OpenStreetMap contributors(ODbL)'],
+      ['전북 전주시 덕진구 보완 자료', '632곳(횡단보도 556 · 신호등 66 · OSM 10) · 전북특별자치도 2021(제2유형) + © OpenStreetMap contributors(ODbL)'],
       ['실시간 API 연동 (준비 중)', '행안부 15157604 · 울산 C-ITS — 아직 실제 API 연결 전 단계로, 울산 남구에 시뮬레이션 테스트 예시 1건만 표시(실제 API 아님 · 로그인해도 수정 불가)']
     ];
     rows.forEach(function (p) {
@@ -3383,21 +3384,29 @@
       setActiveTab('measure');
       return;
     }
-    if (!focusCode && REGION_BY_CODE['eco']) {
-      flyToRegion('eco', { silent: true, keepSeg: true });
-      getShard('eco').then(function () { scheduleViewport(60); }).catch(function () {});
-      var tries = 0;
-      (function waitPick() {
-        var t = pickEligible();
-        if (t) {
-          selectItem(t.id, { pan: true });
-          setTab('measure');
-          openSheet('full');
-          setActiveTab('measure');
-        } else if (tries++ < 40) setTimeout(waitPick, 100);
-        else { toast('측정할 신호를 찾지 못했어요'); setActiveTab('map'); }
-      })();
-      return;
+    if (!focusCode) {
+      var defR = null;
+      for (var di = 0; di < REGIONS.length; di++) {
+        var rr = REGIONS[di];
+        if (!rr || rr.locked || rr.legacy || !rr.code) continue;
+        if (!defR || (rr.total || 0) > (defR.total || 0)) defR = rr;
+      }
+      if (defR) {
+        flyToRegion(defR.code, { silent: true, keepSeg: true });
+        getShard(defR.code).then(function () { scheduleViewport(60); }).catch(function () {});
+        var tries = 0;
+        (function waitPick() {
+          var t = pickEligible();
+          if (t) {
+            selectItem(t.id, { pan: true });
+            setTab('measure');
+            openSheet('full');
+            setActiveTab('measure');
+          } else if (tries++ < 40) setTimeout(waitPick, 100);
+          else { toast('측정할 신호를 찾지 못했어요'); setActiveTab('map'); }
+        })();
+        return;
+      }
     }
     toast('측정할 보행신호를 찾지 못했어요 · 지도에서 신호를 선택해 주세요');
     setActiveTab('map');
