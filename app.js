@@ -145,6 +145,9 @@
   var walkJudgeSig = '', deepLinkHandled = false;
   var deepLinkState = { status: 'idle', id: '', region: '' };   // 공유 링크 처리 상태 (idle → pending → opened | not-found | coords)
   var deepLinkStartedAt = 0;
+  /* 공유 링크로 열 때 확대 레벨. 클러스터러 minLevel=4 라서 L3 이면 클러스터에 묶이지 않고
+     선택한 마커가 파란 테두리로 바로 보인다. (L3 ≈ 500m 뷰 · 시트 위 가시 영역에 마커가 온다) */
+  var DEEP_LINK_LEVEL = 3;
   var geoFailCount = 0;
   var focusCode = null;             // 검색·칩으로 고른 지역(드래그 전까지 그 지역만)
   var markers = {};                 // active id -> marker (호환용)
@@ -4607,7 +4610,7 @@
       if (!itemById[it.id]) { deepLinkNotFound(); return; }
       selectItem(it.id, { pan: false, snap: 'mid' });
       if (viewMode === 'shards') rebuildActiveMarkers();
-      centerMapOnPoint(it.lat, it.lon, 4);
+      centerMapOnPoint(it.lat, it.lon, DEEP_LINK_LEVEL);
       scheduleViewport(80);
       /* 바텀 시트가 올라오는 전환이 끝난 뒤(약 .3s) 실제 시트 높이로 한 번 더 보정 → 마커가 시트에 가리지 않음 */
       setTimeout(function () {
