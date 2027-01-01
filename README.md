@@ -100,6 +100,13 @@ web-apps/eco-signal/
 - **Supabase 안전 처리**: `__KAKAO_JS_KEY__` 자리표시자 유지(하드코딩 없음 — 배포 워크플로가 빌드 때만 주입), Supabase 메타가 비면 로컬 미리보기 모드, 값이 있으면 이메일+비밀번호 로그인/가입·`save_signal_calibration` RPC 호출(실패 시 로컬 유지 안내).
 - **기존 보정값 · 실시간 동기화 (v3 라이브에서 이어받음)**: 부팅 후 `signal_states` 공개 읽기로 기존 보정값을 모두 받아 `getCfg()`가 적용(기기 저장값보다 새로우면 클라우드 우선) → 예: 기존 `s-782`(초록 25·빨강 75·호미) 가 그대로 `주민 실측` 배지로 표시. `postgres_changes` 실시간 구독(`eco-signal-live`)으로 다른 사람이 맞추면 마커·시트가 바로 갱신되고 `방금 ○○님이 … 신호를 맞췄어요` 토스트.
 
+### 주요 지역(featured_regions) — 관리자 콘솔 저장값 실시간 반영 (2027-01-01 추가)
+
+- 앱 시작 시 Supabase `site_settings?select=value&key=eq.featured_regions&limit=1` 을 **한 번** 읽어, 유효한 5자리 시군구 코드 배열일 때만 상단 지역 칩(`#regionQuick`) · `전국 현황` 주요 지역 바로가기(`#nationRegions`) · 빈 검색어 추천(`#searchDrop`)을 바꿉니다.
+- 기존 `eco-signal-live` 채널에 `postgres_changes`(`table: 'site_settings'`)를 추가 구독해, 관리자 콘솔이 저장하면 **새로고침 없이** 칩·바로가기가 바뀝니다. 다른 key 변경·잘못된 값은 무시하고, 데이터에 없는 코드만 들어오면 중립 기본 5개 도시로 돌아갑니다.
+- **SQL 미실행/값 없음/오류여도 정상 동작**: 아직 `supabase/admin_team_and_regions.sql` 을 실행하지 않아 `site_settings` 가 없으면(404 PGRST205) 조용히 무시하고 **중립 기본 5개 도시**(대전 유성구 · 경기 수원시 · 전북 군산시 · 울산 남구 · 서울 동작구)로 표시합니다(JS 오류 0 · 재시도 없음).
+- 검증: `eco-signal-verify/featured-regions/verify_featured_regions.py` — **40 / 40 통과**(mock Supabase: 404 폴백 · 200 반영 · 잘못된 값 폴백 · Realtime push · 검색 추천 · 오버플로 0 + 실제 Supabase 미실행 상태 확인).
+
 ## 3) 검증 결과 (Playwright)
 
 - `verify.py`: **97 / 97 통과** (390×844 모바일 + 1280×900 데스크톱) — 콘솔 에러 0 · 콘솔 경고 0 · pageerror 0 · 가로 오버플로 0 · 모바일 터치 영역 ≥44px.

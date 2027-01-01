@@ -100,6 +100,12 @@
 
   /* ─────────── 상태 ─────────── */
   var INDEX = null, REGIONS = [], REGION_BY_CODE = {};
+  /* 주요 지역(featured) — 관리자 콘솔이 site_settings(key='featured_regions')에 저장한 시군구 코드.
+     값이 없거나 아직 SQL 을 실행하지 않았으면 중립 기본 5개 도시(대전 유성구 · 경기 수원시 · 전북 군산시 · 울산 남구 · 서울 동작구)로 동작한다. */
+  var FEATURED_DEFAULT = ['30200', '41110', '52130', '31140', '11590'];
+  var FEATURED_MAX = 12;
+  var featuredCodes = FEATURED_DEFAULT.slice();
+  var featuredRequested = false;
   var SHARDS = {};                  // data.json 번들의 샤드 원본 (키: region.shard = 'shards/11590.json' · 'eco-legacy.json')
   var map = null, clusterer = null, mapReady = false;
   var shardCache = new Map();       // code -> shard { region, raw, items }
@@ -899,7 +905,7 @@
     var q = String(query || '').toLowerCase().replace(/\s+/g, '');
     var list;
     if (!q) {
-      var picks = ['30200', '41110', '52130', '31140', '11590'];
+      var picks = visibleFeaturedCodes();
       list = [searchEntries[0]];
       picks.forEach(function (code) {
         var e = searchEntries.filter(function (x) { return x.code === code; })[0];
@@ -1071,7 +1077,7 @@
     allBtn.appendChild(ce('span', '', '전국'));
     allBtn.addEventListener('click', function () { flyToKorea(); });
     wrap.appendChild(allBtn);
-    ['30200', '41110', '52130', '31140', '11590'].forEach(function (c) { mk(REGION_BY_CODE[c]); });
+    visibleFeaturedCodes().forEach(function (c) { mk(REGION_BY_CODE[c]); });
     syncRegionChipUI();
     updateTopVar();
   }
@@ -2368,7 +2374,7 @@
     if (regEl) {
       clearNode(regEl);
       var picks = [{ code: '', label: '대한민국 전체', total: T.items || 0 }];
-      ['30200', '41110', '52130', '31140', '11590'].forEach(function (c) {
+      visibleFeaturedCodes().forEach(function (c) {
         var r = REGION_BY_CODE[c];
         if (!r) return;
         picks.push({ code: r.code, label: regionCleanLabel(r), total: r.total, demo: !!r.lockedDemo });
@@ -2379,7 +2385,7 @@
         var top = ce('span', 'rc-top');
         top.appendChild(ce('span', 'rc-name', p.label));
         b.appendChild(top);
-        b.appendChild(ce('span', 'rc-cnt', p.code === '31140' ? '연동 예시 1곳' : fmtN(p.total) + '곳'));
+        b.appendChild(ce('span', 'rc-cnt', p.demo ? '연동 예시 1곳' : fmtN(p.total) + '곳'));
         b.addEventListener('click', function () {
           if (p.code === '') flyToKorea(); else flyToRegion(p.code);
           setActiveTab('map');
@@ -3087,6 +3093,7 @@
   function cloudStart() {
     if (!sb) return;
     cloudRealtime();
+    loadFeaturedRegions();
     if (cloudStatesRequested) return;
     cloudStatesRequested = true;
     try {
@@ -3103,8 +3110,64 @@
     try {
       cloudChannel = sb.channel('eco-signal-live')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_states' }, function (payload) { onRemoteState(payload); })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, function (payload) { onRemoteSetting(payload); })
         .subscribe(function (status) { CFG.live = (status === 'SUBSCRIBED'); });
     } catch (e) { cloudChannel = null; }
+  }
+
+  /* ─────────── 주요 지역 설정(site_settings) — 관리자 콘솔 저장값 실시간 반영 ───────────
+     · 앱 시작 시 site_settings?key=eq.featured_regions 를 한 번 읽어온다.
+     · SQL(admin_team_and_regions.sql) 미실행이면 404 오류이지만 조용히 무시하고 기본 5개 도시로 동작한다.
+     · 값이 유효한 5자리 시군구 코드 배열일 때만 반영하고, 아니면 기존 값을 그대로 둔다. */
+  function visibleFeaturedCodes() {
+    var out = [];
+    for (var i = 0; i < featuredCodes.length; i++) {
+      var c = String(featuredCodes[i]);
+      if (REGION_BY_CODE[c] && out.indexOf(c) < 0) out.push(c);
+    }
+    if (!out.length) {
+      FEATURED_DEFAULT.forEach(function (c) { if (REGION_BY_CODE[c] && out.indexOf(c) < 0) out.push(c); });
+    }
+    return out;
+  }
+  function sanitizeFeaturedCodes(v) {
+    if (!Array.isArray(v)) return null;
+    var out = [], seen = {};
+    for (var i = 0; i < v.length; i++) {
+      var c = String(v[i] == null ? '' : v[i]).trim();
+      if (!/^\d{5}$/.test(c) || seen[c]) continue;
+      seen[c] = 1; out.push(c);
+      if (out.length >= FEATURED_MAX) break;
+    }
+    return out.length ? out : null;
+  }
+  function applyFeaturedValue(v) {
+    var next = sanitizeFeaturedCodes(v);
+    if (!next) return false;
+    if (next.join(',') === featuredCodes.join(',')) return false;
+    featuredCodes = next;
+    if (INDEX) {
+      renderRegionChips();
+      updateNationPane();
+      if (!$('searchDrop').hidden) renderSearchDrop($('searchInput').value);
+    }
+    return true;
+  }
+  function onRemoteSetting(payload) {
+    var row = payload && (payload.new || payload.old);
+    if (!row || row.key !== 'featured_regions') return;
+    if (!payload.new) { applyFeaturedValue(FEATURED_DEFAULT); return; }
+    applyFeaturedValue(row.value);
+  }
+  function loadFeaturedRegions() {
+    if (featuredRequested || !sb) return;
+    featuredRequested = true;
+    try {
+      sb.from('site_settings').select('value').eq('key', 'featured_regions').limit(1).then(function (res) {
+        if (!res || res.error || !Array.isArray(res.data) || !res.data.length) return;
+        applyFeaturedValue(res.data[0].value);
+      }).catch(function () {});
+    } catch (e) {}
   }
 
   /* ─────────── 로그인 · 프로필 모달 바인딩 ─────────── */
@@ -3776,6 +3839,8 @@
       return found;
     },
     regionCodes: function () { return REGIONS.map(function (r) { return r.code; }); },
+    featuredCodes: function () { return visibleFeaturedCodes(); },
+    remoteSetting: function (row) { onRemoteSetting({ new: row }); },
     // 검증용: 실시간 signal_states 변경 페이로드를 그대로 흘려 넣어 본다(원격 행 형태).
     remoteState: function (row) { onRemoteState({ new: row }); },
     search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); }
