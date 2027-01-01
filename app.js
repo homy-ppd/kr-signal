@@ -1258,14 +1258,16 @@
     if (!e) return;
     if (e.type === 'signal') {
       closeSearch();
-      if ($('searchInput')) { $('searchInput').value = e.id; $('searchInput').blur(); }
+      if ($('searchInput')) { $('searchInput').value = e.id; }
       updateSearchClear();
+      blurInputsAndPinShell();
       jumpToSignalCode(e.id);
       return;
     }
     closeSearch();
-    if ($('searchInput')) { $('searchInput').value = e.label; $('searchInput').blur(); }
+    if ($('searchInput')) { $('searchInput').value = e.label; }
     updateSearchClear();
+    blurInputsAndPinShell();
     if (e.type === 'all') { flyToKorea(); return; }
     flyToRegion(e.code);
   }
@@ -1708,14 +1710,58 @@
 
   /* ─────────── 시트 · 탭 (3단계 스냅: min / mid / full) ─────────── */
   var sheetEl;
+  /* iOS Safari: 키보드·주소창·포커스 때문에 문서가 살짝 스크롤된 채 남거나 입력창에 포커스가 남은 상태를 정리한다.
+     (고정 위치 요소들이 화면 밖/어중간에 걸리는 것을 막는다) */
+  function blurInputsAndPinShell() {
+    try {
+      var ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) ae.blur();
+      window.scrollTo(0, 0);
+      if (document.documentElement) document.documentElement.scrollTop = 0;
+      if (document.body) document.body.scrollTop = 0;
+    } catch (e) {}
+  }
+  /* 시트 아래 예약 띠 높이(떠 있는 탭 바 58px + 아래 여백 10px + 홈 인디케이터 안전 영역 + 여유) */
+  function sheetReservePx() {
+    if (!sheetEl) return 96;
+    try {
+      var pb = parseFloat(getComputedStyle(sheetEl).paddingBottom);
+      return pb > 0 ? pb : 96;
+    } catch (e) { return 96; }
+  }
+  /* 상세 시트가 접힘(min)일 때도 헤더·탭 줄(정보|신호 맞추기|댓글·제보)·실측 배지가 모두 예약 띠 위에 들어와야 한다.
+     이 높이를 최소값으로 강제해, 어떤 상태에서도 떠 있는 하단 탭 바가 상세 내용을 덮지 않게 한다. */
+  function detailMinHeightPx() {
+    var need = 0;
+    try {
+      var detail = $('sheetDetail');
+      if (detail && !detail.hidden) {
+        var grip = $('sheetGrip'), head = detail.querySelector('.sheet-head'), tabs = detail.querySelector('.sheet-tabs');
+        var body = $('sheetBody'), st = detail.querySelector('.status-row');
+        var headH = head ? head.offsetHeight : 0;
+        var tabsH = tabs ? tabs.offsetHeight + (parseFloat(getComputedStyle(tabs).marginTop) || 0) : 0;
+        var bodyTop = 0, bodyBottom = 0;
+        if (body) { var bcs = getComputedStyle(body); bodyTop = parseFloat(bcs.paddingTop) || 0; bodyBottom = parseFloat(bcs.paddingBottom) || 0; }
+        var stH = st ? st.offsetHeight : 0;
+        if (headH > 0 && tabsH > 0) {
+          need = (grip ? grip.offsetHeight : 22) + headH + tabsH + bodyTop + stH + Math.min(bodyBottom, 12) + 8;
+        }
+      }
+    } catch (e) {}
+    if (!(need > 120)) need = 199;   // 측정 불가 시 기본값(그립 22 + 헤더 71 + 탭 56 + 상태줄 50)
+    return Math.ceil(sheetReservePx() + need);
+  }
   function sheetHeightFor(snap) {
     var H = window.innerHeight || 844;
-    var minH = 206;
+    /* 접힘(min)은 그립(22) + 홈 세그먼트 한 줄(56) + 여유(8) + 하단 예약 띠가 항상 다 들어오는 높이 */
+    var minH = Math.max(206, Math.ceil(sheetReservePx() + 86));
     var midH = Math.max(330, Math.min(Math.round(H * 0.5), 460));
     var fullH = Math.round(H * 0.86);
+    var dMin = (sheetMode === 'detail' && sheetOpen) ? Math.max(minH, detailMinHeightPx()) : 0;
+    if (dMin) { if (midH < dMin) midH = dMin; if (fullH < midH) fullH = midH; }
     if (snap === 'full') return fullH;
     if (snap === 'mid') return midH;
-    return minH;
+    return dMin || minH;
   }
   function isSheetFullPx() { return sheetHeightFor('full'); }
   function isSheetMidPx() { return sheetHeightFor('mid'); }
@@ -1977,6 +2023,8 @@
     var it = itemById[id];
     if (!it) return false;
     opts = opts || {};
+    /* 검색창에서 코드로 찾은 직후 등: iOS 키보드 닫힘·문서 스크롤 잔상을 먼저 정리한 뒤 시트를 연다 */
+    blurInputsAndPinShell();
     if (selectedId && selectedId !== id) { refreshMarkerVisual(selectedId); resetAlert(); }
     selectedId = id;
     if (id !== deepLinkState.id) clearSignalUrl();   // 공유 링크로 열어 둔 주소(?signal=)는 다른 신호를 고르면 지운다
@@ -6320,8 +6368,8 @@
         e.preventDefault();
         if (searchResults.length) { chooseSearchEntry(searchResults[searchIdx >= 0 ? searchIdx : 0]); return; }
         var direct = extractSignalCode(si.value);
-        if (direct && direct.valid) { closeSearch(); si.blur(); jumpToSignalCode(direct.id); return; }
-        if (looksLikeSignalCode(si.value)) { closeSearch(); si.blur(); toast('신호 코드 형식을 확인해 주세요'); }
+        if (direct && direct.valid) { closeSearch(); blurInputsAndPinShell(); jumpToSignalCode(direct.id); return; }
+        if (looksLikeSignalCode(si.value)) { closeSearch(); blurInputsAndPinShell(); toast('신호 코드 형식을 확인해 주세요'); }
         return;
       }
       if (!searchResults.length) return;
@@ -6621,6 +6669,28 @@
     }
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', function () { setTimeout(onResize, 250); });
+    /* iOS Safari: 주소창 접힘/펼침은 resize로 잘 안 오고, 키보드가 닫힌 뒤 문서가 살짝 스크롤된 채 남기도 한다.
+       visualViewport 변화를 감지해 스크롤 잔상을 되돌리고 시트 높이를 다시 맞춘다. */
+    window.addEventListener('scroll', function () {
+      if (window.scrollY || (document.documentElement && document.documentElement.scrollTop) || (document.body && document.body.scrollTop)) {
+        try { window.scrollTo(0, 0); } catch (e) {}
+      }
+    }, { passive: true });
+    if (window.visualViewport && window.visualViewport.addEventListener) {
+      var vvT = 0;
+      var onVVChange = function () {
+        clearTimeout(vvT);
+        vvT = setTimeout(function () {
+          if (window.scrollY || (document.documentElement && document.documentElement.scrollTop) || (document.body && document.body.scrollTop)) {
+            try { window.scrollTo(0, 0); } catch (e) {}
+          }
+          updateTopVar();
+          if (sheetOpen) applySheetSnap(sheetSnap);
+        }, 90);
+      };
+      window.visualViewport.addEventListener('resize', onVVChange);
+      window.visualViewport.addEventListener('scroll', onVVChange);
+    }
 
     // 온라인/오프라인
     function syncOnline() {

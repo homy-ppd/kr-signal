@@ -370,7 +370,7 @@ body.sheet-full .loc-fab, body.assist-open .loc-fab { opacity: 0; pointer-events
 /* ─────────── 바텀 시트 (3단 스냅) ─────────── */
 .sheet {
   position: fixed; left: 50%; bottom: 0; z-index: 40;
-  width: min(480px, 100%); height: var(--sheet-h, 360px); min-height: 206px; max-height: 90vh;
+  width: min(480px, 100%); height: var(--sheet-h, 360px); min-height: 206px; max-height: 90vh; max-height: 90dvh;
   background: #fff; border-radius: 22px 22px 0 0; border: 0;
   box-shadow: 0 -1px 0 rgba(0, 0, 0, .04), 0 -6px 28px rgba(0, 0, 0, .14);
   transform: translate(-50%, 112%); visibility: hidden;
@@ -395,7 +395,9 @@ body.sheet-dragging .sheet { transition: none; }
 }
 .sheet-grip span { display: block; width: 36px; height: 4px; border-radius: 999px; background: #D5DAE0; transition: background .15s, width .15s; }
 .sheet-grip:active { cursor: grabbing; }
-.sheet-home, .sheet-saved, .sheet-detail, .sheet-my, .sheet-sub { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.sheet-home, .sheet-saved, .sheet-detail, .sheet-my, .sheet-sub, .sheet-trips { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* 각 시트 패널은 내용 영역(하단 예약 띠 위)에서만 그린다 → 접힘 상태에서도 헤더·탭 줄·본문이 떠 있는 탭 바 뒤/아래로 새지 않는다 */
+.sheet-home, .sheet-saved, .sheet-detail, .sheet-sub, .sheet-trips { overflow: hidden; }
 
 /* 홈 시트 세그먼트 */
 .sheet-seg { flex: 0 0 auto; display: flex; gap: 3px; margin: 2px 14px 8px; padding: 4px; background: var(--surface-3); border-radius: 999px; }
@@ -874,7 +876,7 @@ button.pm-row:hover { background: var(--surface-3); }
   .brand-name { display: none; }
   .brand { padding-right: 0; }
   .search-shell { gap: 2px; padding: 0 4px 0 10px; }
-  #searchInput { font-size: 15px; }
+  #searchInput { font-size: 16px; }  /* iOS Safari는 16px 미만 입력창에 포커스하면 화면을 확대해 고정 요소가 어긋난다 */
   .tb-icon { width: 34px; height: 34px; }
   .chip, .rchip { height: 32px; padding: 0 11px; font-size: 12px; }
   #zoomGroup { display: none; }
@@ -901,7 +903,7 @@ button.pm-row:hover { background: var(--surface-3); }
   .nc-fav { width: 38px; height: 38px; }
 }
 @media (max-width: 380px) {
-  #searchInput { font-size: 14px; }
+  #searchInput { font-size: 16px; }
   .tb-icon { width: 32px; height: 32px; }
   .near-fab { width: 42px; height: 42px; }
   .search-shell { height: 44px; }
