@@ -290,6 +290,8 @@ body.sheet-full .signal-hud, body.assist-open .signal-hud { opacity: 0; pointer-
 .ip-src-row { font-size: 10.5px; color: var(--ink-3); line-height: 1.45; word-break: keep-all; }
 .ip-src-row b { display: block; font-size: 11px; color: var(--ink); font-weight: 600; }
 .ip-attrib { margin: 9px 0 0; font-size: 9.5px; line-height: 1.5; color: var(--subtle); word-break: keep-all; }
+.ip-credit { margin: 7px 0 0; padding-top: 7px; border-top: 0.5px solid var(--line-soft); font-size: 9.5px; line-height: 1.5; color: var(--muted); word-break: keep-all; }
+.ip-credit a { color: var(--accent-ink); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 
 /* ─────────── 우측 슬림 원형 컨트롤 레일 (40px) ─────────── */
 .map-ctrls {

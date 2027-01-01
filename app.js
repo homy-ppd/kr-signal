@@ -28,6 +28,8 @@
   var AI_HELP_MAX_CTX = 2000;     // Worker context 상한(≤2,000자)
   var AI_HELP_TURNS = 4;          // Worker history 최근 4턴
   var AI_HELP_LS = 'kr_ai_help';
+  /* 신호 수정·제보 같은 쓰기 작업은 로그인한 사람만 — 비로그인 저장을 막고 안내하는 문구 */
+  var LOGIN_REQUIRED_MSG = '로그인해야 신호를 수정하고 모두에게 공유할 수 있어요';
   var LOCK_DEMO_FRESH_MS = 9000;  // 데모 신호의 마지막 수신 시각(로드 시점 기준)
   var LS = {
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
@@ -2224,6 +2226,8 @@
   function wzTap() {
     var it = selectedId ? itemById[selectedId] : null;
     if (!it || it.locked || !it.timer) return;
+    // API 잠금 신호는 위에서 이미 차단(읽기 전용). 비로그인 사용자는 측정 시작·최종 저장 모두 막는다.
+    if ((wz.step === 0 || wz.step === 3) && !requireLoginForEdit()) return;
     var now = performance.now();
     if (wz.step === 0) {
       wz = { step: 1, tGreen: now, tBlink: 0, tRed: 0, skipped: false, done: null, msg: '', msgKind: '' };
@@ -2276,6 +2280,8 @@
   function saveNumericInput() {
     var it = selectedId ? itemById[selectedId] : null;
     if (!it) return;
+    if (it.locked) return;   // API 잠금 신호는 로그인해도 수정 불가(기존 규칙 우선)
+    if (!requireLoginForEdit()) return;
     var msg = $('wzNumMsg');
     function fail(t) { msg.hidden = false; msg.className = 'wz-msg err'; msg.textContent = t; }
     var remain = parseInt($('wzNumRemain').value, 10);
@@ -2302,6 +2308,7 @@
     onCfgSaved(it, cfg, '숫자 입력 보정');
   }
   function onCfgSaved(it, cfg, note) {
+    if (!isLoggedIn()) { requireLoginForEdit(); return; }   // 안전망: 비로그인 저장은 반영하지 않는다
     refreshMarkerVisual(it.id);
     updateSheetLive(Date.now());
     updateSourceLine(it);
@@ -2412,6 +2419,7 @@
     } catch (e) { return Promise.resolve({ ok: false, needSql: true }); }
   }
   function saveCommentEdit(sid, cid, raw) {
+    if (!requireLoginForEdit()) return;
     var text = String(raw || '').trim();
     var res = moderateText(text, { maxLen: 80 });
     if (!res.ok) { cmtEditErr = res.reason; rerenderComments(); return; }
@@ -2444,6 +2452,7 @@
     toast('댓글을 수정했어요');
   }
   function deleteComment(sid, cid) {
+    if (!requireLoginForEdit()) return;
     var f = findComment(sid, cid);
     if (!f) { cmtDel = null; rerenderComments(); return; }
     var c = f.c;
@@ -2567,6 +2576,7 @@
     if (e && e.preventDefault) e.preventDefault();
     var it = selectedId ? itemById[selectedId] : null;
     if (!it) return;
+    if (!requireLoginForEdit()) return;   // 비로그인: 저장·토스트 없이 로그인 모달
     var input = $('cmtInput');
     var text = input.value.trim();
     var msg = $('cmtMsg');
@@ -5201,6 +5211,17 @@
       : '로그인하면 실측한 신호 시간이 모두에게 실시간으로 공유돼요.';
     $('lmSubmit').textContent = isUp ? '회원가입' : '로그인';
   }
+  function isLoggedIn() { return !!(auth && auth.user); }
+  /* 신호 수정·뷰제보 저장 전 로그인 확인 — 비로그인이면 저장·토스트 없이 로그인 모달을 띄운다 */
+  function requireLoginForEdit(msg) {
+    if (isLoggedIn()) return true;
+    var t = msg || LOGIN_REQUIRED_MSG;
+    toast(t);
+    openLoginModal();
+    var lm = $('lmMsg');
+    if (lm) { lm.hidden = false; lm.className = 'lm-msg ok'; lm.textContent = t; }
+    return false;
+  }
   function openLoginModal() {
     closeTransient('login');
     loginSeq++;
@@ -5909,6 +5930,7 @@
         infoOpen: !$('infoPop').hidden, profileOpen: !$('profileModal').hidden, loginOpen: !$('loginModal').hidden,
         toast: $('toast').textContent, offline: !$('offlineBar').hidden,
         cloudRows: Object.keys(cloudRows).length, cloudLive: !!CFG.live,
+        authed: isLoggedIn(), loginMsg: $('lmMsg') ? $('lmMsg').textContent : '',
         selectedState: it ? itemState(it) : null,
         cfg: it && !it.locked ? getCfg(it) : null,
         wizard: { step: wz.step, skipped: wz.skipped, done: wz.done },
