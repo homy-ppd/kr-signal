@@ -1,0 +1,442 @@
+{
+  "generatedAt": "2027-01-01T16:44:19+09:00",
+  "dedupeMeters": 30.0,
+  "sources": {
+    "tgis": {
+      "id": "15113147",
+      "name": "서울특별시_신호등(T_GIS 보유)_20261110",
+      "baseDate": "2026-11-10",
+      "license": "공공누리 제1유형(출처표시)"
+    },
+    "osm": {
+      "license": "© OpenStreetMap contributors (ODbL)",
+      "osmBaseTimestamp": "2027-01-01T07:31:18Z",
+      "baseDate": "2027-01-01"
+    }
+  },
+  "tgis": {
+    "rows": 93102,
+    "badRows": 0,
+    "groups5": 34620,
+    "kept": 33955,
+    "droppedWithin30m": 665,
+    "keptByDistrict": {
+      "11710": 2262,
+      "11500": 2035,
+      "11680": 2020,
+      "11560": 2002,
+      "11650": 1920,
+      "11350": 1747,
+      "11740": 1744,
+      "11440": 1569,
+      "11470": 1506,
+      "11530": 1496,
+      "11290": 1457,
+      "11380": 1426,
+      "11260": 1277,
+      "11230": 1220,
+      "11620": 1112,
+      "11410": 1089,
+      "11170": 1038,
+      "11200": 1022,
+      "11320": 1020,
+      "11305": 943,
+      "11215": 926,
+      "11140": 925,
+      "11110": 921,
+      "11545": 906,
+      "11590": 372
+    },
+    "droppedByDistrict": {
+      "11590": 584,
+      "11440": 38,
+      "11710": 16,
+      "11560": 7,
+      "11740": 7,
+      "11620": 6,
+      "11650": 5,
+      "11260": 2
+    }
+  },
+  "osm": {
+    "nodes": 100377,
+    "keptCrossing": 62589,
+    "keptTrafficSignals": 13504,
+    "droppedWithin30m": {
+      "traffic_signals": 5282,
+      "crossing": 19002
+    },
+    "droppedTotal": 24284,
+    "keptWithRoadName": 51052,
+    "unassigned": 0,
+    "districtsWithData": 250,
+    "topDistricts": [
+      [
+        "41281",
+        3206
+      ],
+      [
+        "52113",
+        2829
+      ],
+      [
+        "28155",
+        2510
+      ],
+      [
+        "41285",
+        2430
+      ],
+      [
+        "41270",
+        2217
+      ],
+      [
+        "41220",
+        2154
+      ],
+      [
+        "41287",
+        2107
+      ],
+      [
+        "36110",
+        2103
+      ],
+      [
+        "41597",
+        1832
+      ],
+      [
+        "52111",
+        1505
+      ],
+      [
+        "50110",
+        1485
+      ],
+      [
+        "51130",
+        1380
+      ],
+      [
+        "52710",
+        1324
+      ],
+      [
+        "43130",
+        1299
+      ],
+      [
+        "12300",
+        1291
+      ],
+      [
+        "12330",
+        1203
+      ],
+      [
+        "52800",
+        1134
+      ],
+      [
+        "12240",
+        1102
+      ],
+      [
+        "47113",
+        1062
+      ],
+      [
+        "41390",
+        1028
+      ]
+    ]
+  },
+  "before": {
+    "regions": 93,
+    "totals": {
+      "regions": 93,
+      "crosswalks": 59408,
+      "signalPoints": 45278,
+      "pedestrianSignals": 24084,
+      "items": 104697,
+      "shards": 92,
+      "shardBytes": 8806322,
+      "legacyBytes": 233020,
+      "lockedDemo": 1
+    },
+    "coverageBySido": [
+      {
+        "sido": "대전광역시",
+        "short": "대전",
+        "regions": 5,
+        "crosswalks": 9393,
+        "signalPoints": 19910,
+        "items": 29303
+      },
+      {
+        "sido": "경기도",
+        "short": "경기",
+        "regions": 19,
+        "crosswalks": 16988,
+        "signalPoints": 10748,
+        "items": 27736
+      },
+      {
+        "sido": "전북특별자치도",
+        "short": "전북",
+        "regions": 7,
+        "crosswalks": 5968,
+        "signalPoints": 4045,
+        "items": 10023
+      },
+      {
+        "sido": "경상남도",
+        "short": "경남",
+        "regions": 9,
+        "crosswalks": 7154,
+        "signalPoints": 1529,
+        "items": 8683
+      },
+      {
+        "sido": "경상북도",
+        "short": "경북",
+        "regions": 13,
+        "crosswalks": 4558,
+        "signalPoints": 3071,
+        "items": 7629
+      },
+      {
+        "sido": "충청남도",
+        "short": "충남",
+        "regions": 10,
+        "crosswalks": 4348,
+        "signalPoints": 2428,
+        "items": 6776
+      },
+      {
+        "sido": "전남광주통합특별시",
+        "short": "전남광주",
+        "regions": 16,
+        "crosswalks": 3477,
+        "signalPoints": 1827,
+        "items": 5304
+      },
+      {
+        "sido": "강원특별자치도",
+        "short": "강원",
+        "regions": 7,
+        "crosswalks": 1246,
+        "signalPoints": 860,
+        "items": 2106
+      },
+      {
+        "sido": "제주특별자치도",
+        "short": "제주",
+        "regions": 1,
+        "crosswalks": 2016,
+        "signalPoints": 0,
+        "items": 2016
+      },
+      {
+        "sido": "울산광역시",
+        "short": "울산",
+        "regions": 1,
+        "crosswalks": 1780,
+        "signalPoints": 0,
+        "items": 1781
+      },
+      {
+        "sido": "서울특별시",
+        "short": "서울",
+        "regions": 1,
+        "crosswalks": 1057,
+        "signalPoints": 535,
+        "items": 1592
+      },
+      {
+        "sido": "인천광역시",
+        "short": "인천",
+        "regions": 1,
+        "crosswalks": 1284,
+        "signalPoints": 0,
+        "items": 1284
+      },
+      {
+        "sido": "충청북도",
+        "short": "충북",
+        "regions": 2,
+        "crosswalks": 91,
+        "signalPoints": 281,
+        "items": 372
+      },
+      {
+        "sido": "세종특별자치시",
+        "short": "세종",
+        "regions": 1,
+        "crosswalks": 48,
+        "signalPoints": 44,
+        "items": 92
+      }
+    ]
+  },
+  "after": {
+    "regions": 253,
+    "totals": {
+      "regions": 253,
+      "crosswalks": 121997,
+      "signalPoints": 92737,
+      "pedestrianSignals": 72525,
+      "items": 214745,
+      "shards": 252,
+      "shardBytes": 16319858,
+      "legacyBytes": 233059,
+      "lockedDemo": 1
+    },
+    "coverageBySido": [
+      {
+        "sido": "경기도",
+        "short": "경기",
+        "regions": 43,
+        "crosswalks": 38012,
+        "signalPoints": 14825,
+        "items": 52837
+      },
+      {
+        "sido": "서울특별시",
+        "short": "서울",
+        "regions": 25,
+        "crosswalks": 5265,
+        "signalPoints": 34566,
+        "items": 39831
+      },
+      {
+        "sido": "대전광역시",
+        "short": "대전",
+        "regions": 5,
+        "crosswalks": 10629,
+        "signalPoints": 19921,
+        "items": 30550
+      },
+      {
+        "sido": "전북특별자치도",
+        "short": "전북",
+        "regions": 16,
+        "crosswalks": 12067,
+        "signalPoints": 5836,
+        "items": 17913
+      },
+      {
+        "sido": "경상남도",
+        "short": "경남",
+        "regions": 22,
+        "crosswalks": 10404,
+        "signalPoints": 2123,
+        "items": 12527
+      },
+      {
+        "sido": "전남광주통합특별시",
+        "short": "전남광주",
+        "regions": 27,
+        "crosswalks": 8285,
+        "signalPoints": 3808,
+        "items": 12093
+      },
+      {
+        "sido": "경상북도",
+        "short": "경북",
+        "regions": 24,
+        "crosswalks": 7110,
+        "signalPoints": 3891,
+        "items": 11001
+      },
+      {
+        "sido": "충청남도",
+        "short": "충남",
+        "regions": 15,
+        "crosswalks": 6465,
+        "signalPoints": 3392,
+        "items": 9857
+      },
+      {
+        "sido": "인천광역시",
+        "short": "인천",
+        "regions": 11,
+        "crosswalks": 6197,
+        "signalPoints": 387,
+        "items": 6584
+      },
+      {
+        "sido": "강원특별자치도",
+        "short": "강원",
+        "regions": 18,
+        "crosswalks": 2530,
+        "signalPoints": 2102,
+        "items": 4632
+      },
+      {
+        "sido": "제주특별자치도",
+        "short": "제주",
+        "regions": 2,
+        "crosswalks": 3876,
+        "signalPoints": 32,
+        "items": 3908
+      },
+      {
+        "sido": "부산광역시",
+        "short": "부산",
+        "regions": 16,
+        "crosswalks": 2927,
+        "signalPoints": 697,
+        "items": 3624
+      },
+      {
+        "sido": "울산광역시",
+        "short": "울산",
+        "regions": 5,
+        "crosswalks": 2686,
+        "signalPoints": 302,
+        "items": 2989
+      },
+      {
+        "sido": "충청북도",
+        "short": "충북",
+        "regions": 14,
+        "crosswalks": 1866,
+        "signalPoints": 600,
+        "items": 2466
+      },
+      {
+        "sido": "세종특별자치시",
+        "short": "세종",
+        "regions": 1,
+        "crosswalks": 2087,
+        "signalPoints": 108,
+        "items": 2195
+      },
+      {
+        "sido": "대구광역시",
+        "short": "대구",
+        "regions": 9,
+        "crosswalks": 1591,
+        "signalPoints": 147,
+        "items": 1738
+      }
+    ]
+  },
+  "added": {
+    "cw": 62589,
+    "sg": 47459,
+    "ped": 48441,
+    "newRegions": 160,
+    "touchedRegions": 250
+  },
+  "size": {
+    "indexBytes": 88119,
+    "shardBytes": 16319858,
+    "bundleBytes": 16646453,
+    "bundleGzipBytes": 3684739,
+    "shardsWritten": 250
+  }
+}

@@ -285,24 +285,31 @@
       return items;
     }
     var roads = raw.roads || [], times = raw.times || [];
+    /* 전국 공백 보강 자료(서울 T-GIS · OSM)는 ID 접두사로 출처를 구분한다.
+       모든 지점에 각자의 기준일을 붙여, 섞여 있는 지역에서도 출처·기준일이 정확히 보이게 한다. */
+    var OSM_DATE = '2027-01-01', TGIS_DATE = '2026-11-10';
     (raw.cw || []).forEach(function (r) {
       var road = roads[r[3]] || '';
       var ped = !!(r[5] & 1);
+      var isOsm = r[0].indexOf('osm-') === 0, isTgis = r[0].indexOf('tgis-') === 0;
       items.push({
         id: r[0], type: 'cw', layer: ped ? 'ped' : 'nosig', locked: false, timer: ped,
         title: road || r[4] || '횡단보도', road: road, jibun: r[4] || '', lat: r[1], lon: r[2],
         flags: r[5], kindCode: r[6], width: r[7], length: r[8], lanes: r[9], offGreen: r[10] || 0, offRed: r[11] || 0,
-        time: '', baseDate: region.baseDate || '', region: region.code, osm: false
+        time: '', baseDate: isTgis ? TGIS_DATE : (isOsm ? OSM_DATE : (region.baseDate || '')),
+        region: region.code, osm: isOsm, tgis: isTgis
       });
     });
     (raw.sg || []).forEach(function (r) {
       var road = roads[r[3]] || '';
       var ped = !!(r[5] & 1);
+      var isOsm = r[0].indexOf('osm-') === 0, isTgis = r[0].indexOf('tgis-') === 0;
       items.push({
         id: r[0], type: 'sg', layer: 'sig', locked: false, timer: ped,
         title: road || r[4] || '신호등 지점', road: road, jibun: r[4] || '', lat: r[1], lon: r[2],
         flags: r[5], veh: r[6], ped: r[7], other: r[8], time: (r[9] >= 0 && times[r[9]]) ? times[r[9]] : '',
-        baseDate: region.baseDate || '', region: region.code, osm: false
+        baseDate: isTgis ? TGIS_DATE : (isOsm ? OSM_DATE : (region.baseDate || '')),
+        region: region.code, osm: isOsm, tgis: isTgis
       });
     });
     (raw.locked || []).forEach(function (l) {
@@ -1879,11 +1886,15 @@
   }
   function kindLabelOf(it) {
     if (it.locked) return it.demo ? '연동 예시 신호 · 테스트' : (it.vehicleLive ? '실시간 차량신호 · 참고용' : (it.pedLive ? '실시간 보행신호 · 참고용' : '실시간 연동 신호'));
+    var isGapOsm = !!(it.osm && String(it.id || '').indexOf('osm-') === 0);
     if (it.type === 'cw') {
+      if (isGapOsm) return it.layer === 'ped' ? 'OSM 보강 · 보행신호 횡단보도' : 'OSM 보강 · 횡단보도(신호 표기 없음)';
       if (it.osm) return 'OSM 신설 보완 · 횡단보도';
       return it.layer === 'ped' ? '보행신호 횡단보도' : '무신호 횡단보도';
     }
+    if (isGapOsm) return 'OSM 보강 · 신호등 지점';
     if (it.osm) return 'OSM 신설 보완 · 신호등';
+    if (it.tgis || String(it.id || '').indexOf('tgis-') === 0) return '서울 T-GIS · 신호등 지점';
     return '신호등 지점';
   }
   function regionLabelOf(it) {
@@ -1966,7 +1977,8 @@
     var r = REGION_BY_CODE[it.region];
     var src = st === 'demo' ? '테스트 시뮬레이션 값' : (st === 'live' ? '실시간 API 값(자동 갱신)' : st === 'stale' ? '실시간 API 응답 지연(마지막 수신 값)' : '공공데이터 기준');
     var line = '현재 값 출처: ' + stateLabel(st) + (st === 'live' || st === 'stale' ? '' : ' · ' + src);
-    if (r && r.baseDate && !it.locked) line += ' · 기준일 ' + r.baseDate;
+    var bd = it.baseDate || (r && r.baseDate) || '';
+    if (bd && !it.locked) line += ' · 기준일 ' + bd;
     setText($('shSourceLine'), line);
   }
   function updateFavButton(it) {
@@ -1987,8 +1999,10 @@
   function renderOfficial(it) {
     var box = $('shOfficial');
     clearNode(box);
+    var gapOsm = !!(it.osm && String(it.id || '').indexOf('osm-') === 0);
+    var tgis = !!(it.tgis || String(it.id || '').indexOf('tgis-') === 0);
     var head = ce('div', 'off-title');
-    head.appendChild(ce('b', '', it.locked ? '실시간 API 정보' : '공공데이터 상세'));
+    head.appendChild(ce('b', '', it.locked ? '실시간 API 정보' : (gapOsm ? 'OpenStreetMap 상세' : (tgis ? '서울 T-GIS 상세' : '공공데이터 상세'))));
     var r = REGION_BY_CODE[it.region];
     head.appendChild(ce('span', '', (it.vehicleLive ? '울산광역시' : (it.pedLive ? '서울특별시' : regionCleanLabel(r))) + (it.baseDate ? ' · ' + it.baseDate : '')));
     box.appendChild(head);
@@ -2019,6 +2033,15 @@
       grid.appendChild(offCell('수정 권한', '없음 · 잠금(읽기 전용)'));
       grid.appendChild(offCell('상태 규칙', it.demo ? '테스트 예시(시뮬레이션)' : Math.round(LOCK_STALE_MS / 1000) + '초 초과 시 연동 지연'));
     } else if (it.type === 'cw') {
+      if (gapOsm) {
+        grid.appendChild(offCell('출처', '© OpenStreetMap contributors (ODbL)', true));
+        grid.appendChild(offCell('위치', it.jibun || it.title || '-', true));
+        grid.appendChild(offCell('보행신호등', yn(it.flags, 1) + (it.flags & 1 ? ' · OSM 신호 태그 있음' : ' · OSM 태그에 신호 표기 없음')));
+        grid.appendChild(offCell('길 이름', it.road || '-', true));
+        grid.appendChild(offCell('안내', 'OSM 기여자 태그 기준이라 실제 신호 운영·시설과 다를 수 있어요(현장 확인 필요).', true));
+        box.appendChild(grid);
+        return;
+      }
       grid.appendChild(offCell('위치', it.jibun || it.title || '-', true));
       grid.appendChild(offCell('관리기관', REGION_BY_CODE[it.region] ? (REGION_BY_CODE[it.region].sido + ' ' + REGION_BY_CODE[it.region].sigungu) : '-'));
       grid.appendChild(offCell('보행신호등', yn(it.flags, 1)));
@@ -2037,7 +2060,14 @@
       grid.appendChild(offCell('잔여시간표시기', yn(it.flags, 8)));
       grid.appendChild(offCell('음향신호기', yn(it.flags, 2)));
       grid.appendChild(offCell('보행자 작동', yn(it.flags, 4)));
-      grid.appendChild(offCell('야간 점멸', yn(it.flags, 16)));
+      if (gapOsm) {
+        grid.appendChild(offCell('출처', '© OpenStreetMap contributors (ODbL) · highway=traffic_signals', true));
+        grid.appendChild(offCell('안내', 'OSM 기여자 태그 기준이라 실제 신호 운영·시설과 다를 수 있어요(현장 확인 필요).', true));
+      } else if (tgis) {
+        grid.appendChild(offCell('출처', '서울특별시 T-GIS 신호등 위치정보(15113147) · 공공누리 제1유형', true));
+      } else {
+        grid.appendChild(offCell('야간 점멸', yn(it.flags, 16)));
+      }
       if (it.time) grid.appendChild(offCell('공식 신호시간(참고)', it.time, true));
     }
     box.appendChild(grid);
@@ -4949,7 +4979,7 @@
       return;
     }
     if (/(출처|기준일|데이터|공공|통계|커버|어디까지|왜\s?없)/.test(q)) {
-      say('데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전북 전주시 덕진구 보완 자료 632곳(2021 전북 + OSM 보완)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이에요. 자세한 시도별 현황은 상단 i 버튼에 있어요.');
+      say('데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전북 전주시 덕진구 보완 자료 632곳(2021 전북 + OSM 보완), 서울특별시 T-GIS 신호등 위치정보 33,955곳(15113147 · 공공누리 제1유형), OpenStreetMap 보강 76,093곳(© OpenStreetMap contributors · ODbL)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구 0건 · 서울 동작구만이었는데, T-GIS와 OSM으로 전국 시군구 공백을 채워 지금은 253개 지역 · 214,745곳이에요. 공식 자료와 30m 안에 겹치는 지점은 공식 자료를 우선했어요. 자세한 시도별 현황은 상단 i 버튼에 있어요.');
       return;
     }
     if (/(오류|신고|문의|수정|틀렸|오입력|누락|제보)/.test(q)) {
@@ -5374,11 +5404,13 @@
         cov.appendChild(row);
       }
     });
-    setText($('ipGap'), '표준데이터 공백: 부산·대구 0건 · 서울은 동작구만 · 전북은 군산·익산·진안·무주·전주 등 일부 시군구만 수록 · 인천·제주 등은 일부 시군구만 수록돼 있어요.');
+    setText($('ipGap'), '표준데이터 공백(부산·대구 0건 · 서울은 동작구만)을 서울특별시 T-GIS 신호등 위치정보(15113147 · 공공누리 제1유형)와 © OpenStreetMap contributors(ODbL)로 보강해 전국 시군구를 수록했어요. 공식 자료와 30m 안에 겹치는 지점은 공식 자료를 우선하고, OSM은 태그가 있는 지점만 담아요. OSM 횡단보도 중 신호 태그가 없는 곳은 「무신호」 칩을 켜야 보여요.');
     var src = $('ipSources'); clearNode(src);
     var rows = [
       ['전국횡단보도표준데이터 (15028201)', '58,852건 · 최신 기준일 2026-11-19 · 공공데이터포털 이용허락범위 안내(출처표시 권장)'],
       ['전국신호등표준데이터 (15028198)', '78,717행 → 좌표 5자리 그룹 45,212지점 · 최신 기준일 2026-11-25 · 동일 라이선스'],
+      ['서울 T-GIS 신호등 위치정보 (15113147)', '93,102행 → 좌표 5자리(≈1m) 그룹 34,620곳 중 33,955곳 추가 · 기준일 2026-11-10 · 공공누리 제1유형(출처표시) · 기존 동작구·실시간 씨앗과 30m 내 겹치면 기존 유지'],
+      ['OpenStreetMap 전국 보강', 'highway=crossing 62,589곳 + traffic_signals 13,504곳 = 76,093곳 추가(원본 100,377곳 중 30m 중복 24,284곳 제외) · 스냅샷 2027-01-01 · © OpenStreetMap contributors(ODbL)'],
       ['전북 전주시 덕진구 보완 자료', '632곳(횡단보도 556 · 신호등 66 · OSM 10) · 전북특별자치도 2021(제2유형) + © OpenStreetMap contributors(ODbL)'],
       ['실시간 API 연동 (준비 중)', '행안부 15157604 · 울산 C-ITS — 아직 실제 API 연결 전 단계로, 울산 남구에 시뮬레이션 테스트 예시 1건만 표시(실제 API 아님 · 로그인해도 수정 불가)']
     ];
