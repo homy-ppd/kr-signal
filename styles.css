@@ -245,6 +245,12 @@ body.assist-open .map-chrome { opacity: 0; }
 .signal-hud:hover { background: rgba(25, 31, 40, .96); }
 .signal-hud:active { transform: scale(.96); }
 .hud-ico { width: 30px; height: 30px; border-radius: 50%; background: rgba(255, 255, 255, .12); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
+/* HUD 아이콘: 보행신호(사람) ↔ 차량신호(신호등)를 확실히 구분한다 */
+.hud-ico-veh { display: none; }
+.signal-hud[data-kind="vehicle"] .hud-ico { border-radius: 9px; background: rgba(255, 255, 255, .2); }
+.signal-hud[data-kind="vehicle"] .hud-ico-ped { display: none; }
+.signal-hud[data-kind="vehicle"] .hud-ico-veh { display: block; }
+.signal-hud[data-kind="vehicle"] .hud-state { background: rgba(255, 255, 255, .22); }
 .hud-count { display: flex; align-items: baseline; gap: 1px; line-height: 1; margin-top: 1px; }
 .hud-count b { font-size: 21px; font-weight: 700; letter-spacing: -.05em; color: #fff; }
 .hud-count small { font-size: 9px; font-weight: 600; opacity: .62; }
@@ -570,6 +576,13 @@ body.sheet-dragging .sheet { transition: none; }
 .ld-chip.stop { color: var(--ink-3); }
 .ld-chip.stop i { background: #EF4444; }
 .live-dirs-foot { margin-top: 8px; font-size: 10.5px; color: var(--muted); line-height: 1.45; }
+/* 서울 실시간 보행신호: 보행 칩을 앞에, 같은 교차로 차량신호 칩은 뒤에 작게 */
+.live-dirs.ped .ld-head-sub { display: block; margin-top: 2px; }
+.live-dirs.ped .ld-chip.ped { font-weight: 700; }
+.live-dirs.ped .ld-chip.ped.go { box-shadow: inset 0 0 0 1px rgba(3, 199, 90, .35); }
+.live-dirs.ped .ld-chip.veh { font-weight: 500; font-size: 11px; background: transparent; border-color: rgba(0, 0, 0, .08); color: var(--ink-3); }
+.live-dirs.ped .ld-chip.ped.dark, .live-dirs.ped .ld-chip.veh.dark { opacity: .6; }
+.live-dirs.ped .ld-sub-head { margin: 10px 0 6px; padding-top: 8px; border-top: 0.5px solid var(--line); font-size: 11px; font-weight: 700; color: var(--ink-2); }
 
 .official { margin-top: 12px; border-top: 0.5px solid var(--line); padding-top: 11px; }
 .off-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; }

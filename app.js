@@ -14,9 +14,12 @@
   var KOREA_CENTER = { lat: 36.25, lon: 127.75 };
   var KOREA_LEVEL = 12;
   var LOCK_STALE_MS = 45000;      // (데모) 실시간 API 응답이 45초 넘게 끊기면 '연동 지연'
-  var LIVE_STALE_MS = 60000;      // 실시간 차량신호(Worker) 응답·값이 60초 넘게 오래되면 '연동 지연'
+  var LIVE_STALE_MS = 60000;      // 실시간 신호(Worker) 응답·값이 60초 넘게 오래되면 '연동 지연'
   var LIVE_POLL_MS = 15000;       // Worker 캐시(20초)보다 짧게 폴링해 체감 지연 최소화
   var LIVE_FETCH_TIMEOUT_MS = 8000;
+  var SEOUL_PED_POLL_MS = 10000;  // 서울 T-Data 보행신호: Worker 캐시(10초)와 같은 주기로 '보고 있는 1곳만' 조회
+  var SEOUL_PED_DAILY_MAX = 500;  // 이 기기의 하루 최대 서울 보행신호 요청 수(개발계정 1,000회/일 한도 보호)
+  var SEOUL_PED_LS = 'kr_seoulped_calls';
   var LOCK_DEMO_FRESH_MS = 9000;  // 데모 신호의 마지막 수신 시각(로드 시점 기준)
   var LS = {
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
@@ -123,7 +126,7 @@
   var focusCode = null;             // 검색·칩으로 고른 지역(드래그 전까지 그 지역만)
   var markers = {};                 // active id -> marker (호환용)
   var imgCache = {};
-  var filt = { ped: true, sig: true, live: false, nosig: false };   // 실시간 연동은 기본 미선택(실제 연동 전이므로)
+  var filt = { ped: true, sig: true, live: false, pedlive: false, nosig: false };   // 실시간 연동은 기본 미선택(실제 연동 전이므로)
   var favOnly = false;
   var favs = {};
   var profile = { nick: '', named: false };
@@ -158,7 +161,24 @@
     lastFetchAt: 0, lastError: '', failCount: 0, lastPayload: null,
     totalCount: 0, activeCount: 0, lastSweepAt: 0, regionNote: ''
   };
+  /* 서울 T-Data 10381 실시간 보행신호 샘플(온디맨드)
+     · 좌표·이름은 행안부 15157604 crsrd_map_info(서울 2,779곳)의 crsrdId=itstId 매핑을 그대로 쓴 실제 값이다.
+     · 지도에는 씨앗(seed)만 먼저 띄우고, 실시간 값은 「지금 보고 있는 교차로 1곳」을 열 때만
+       Worker /api/live/seoul?itstId=… 로 받아온다(일 1,000회 한도 보호). */
+  var SEOUL_PED_SEEDS = [
+    { itstId: '20386', name: '망원역(연등)', lat: 37.5568793, lon: 126.9093970 },
+    { itstId: '3867', name: '망원우체국', lat: 37.5580539, lon: 126.9083109 },
+    { itstId: '3849', name: '성산초교앞', lat: 37.5542351, lon: 126.9116469 },
+    { itstId: '3863', name: '망원2주민센터입구', lat: 37.5611938, lon: 126.9054551 },
+    { itstId: '3850', name: '홍익지구대', lat: 37.5518662, lon: 126.9124874 },
+    { itstId: '3644', name: '경성고교입구', lat: 37.5603006, lon: 126.9162955 }
+  ];
+  var PED = {
+    items: [], byId: {}, markers: {}, pollTimer: 0, pollInFlight: null,
+    lastFetchAt: 0, lastError: '', failCount: 0, limitReached: false, started: false, loaded: false
+  };
   function isVehicleLive(it) { return !!(it && it.vehicleLive); }
+  function isPedLive(it) { return !!(it && it.pedLive); }
   var sb = null, auth = { user: null, nick: '' };
   var cloudRows = {};               // signal_states 최신 행 (id -> row) · 공개 읽기 + 실시간 구독
   var cloudChannel = null, cloudStatesRequested = false;
@@ -338,12 +358,12 @@
   }
   function isApiStale(it, now) {
     if (!it.locked || it.demo) return false;   // 테스트 예시는 실제 API가 아니므로 '연동 지연'으로 바꾸지 않는다
-    if (it.vehicleLive) {
+    if (it.vehicleLive || it.pedLive) {
       if (it.apiStale) return true;
-      if (!(it.apiLastAt > 0)) return true;                       // 아직 데이터를 못 받음
+      if (!(it.apiLastAt > 0)) return it.pedLive ? false : true;  // 서울 보행신호는 조회 전(0)이면 지연이 아니다(상태: idle)
       if ((now - it.apiLastAt) > LIVE_STALE_MS) return true;      // 응답이 60초 넘게 끊김
       if (it.live && isNum(it.live.regAtMs) && isNum(it.live.serverSkew)) {
-        var dataAge = (now + it.live.serverSkew) - it.live.regAtMs; // 원본 regDt 기준 나이
+        var dataAge = (now + it.live.serverSkew) - it.live.regAtMs; // 원본 전송 시각 기준 나이
         if (dataAge > LIVE_STALE_MS) return true;
       }
       return false;
@@ -354,6 +374,7 @@
   function itemState(it) {
     if (it.locked) {
       if (it.demo) return 'demo';
+      if (it.pedLive && !(it.apiLastAt > 0)) return 'idle';    // 아직 실시간 조회 전(서울 보행신호)
       return isApiStale(it, Date.now()) ? 'stale' : 'live';
     }
     var c = getCfg(it);
@@ -365,6 +386,7 @@
     if (st === 'stale') return '연동 지연';
     if (st === 'demo') return '연동 예시';
     if (st === 'measured') return '주민 실측';
+    if (st === 'idle') return '조회 전';
     return '예시값';
   }
   function confidenceText(cfg) {
@@ -696,6 +718,10 @@
     document.body.dataset.view = 'overview';
     clearItemMarkers();
     clearBubbles();
+    // 개요(지역 버블)에서도 켜 둔 실시간 레이어(서울 보행신호 샘플 등)는 지도에 남긴다.
+    addLiveOverlayMarkers();
+    if (clusterer && activeMarkers.length) { try { clusterer.addMarkers(activeMarkers); } catch (e) {} }
+    updateMarkerStates(true);
     var b = currentBounds();
     if (!b) { syncChipUI(); updateNearbyList(); updateSignalHud(); updateLiveBanner(); return; }
     var rect = getMapUsableRect();
@@ -816,6 +842,24 @@
     if (favOnly && !favs[it.id]) return false;
     return true;
   }
+  /* 실시간 레이어(울산 차량신호 LIVE · 서울 보행신호 샘플 PED)의 마커를 activeItems 에 올린다. */
+  function addLiveOverlayMarkers() {
+    if (!LIVE.enabled) return;
+    var stores = [LIVE, PED];
+    for (var s = 0; s < stores.length; s++) {
+      var store = stores[s];
+      if (!store || !store.items.length) continue;
+      for (var li = 0; li < store.items.length; li++) {
+        var lit = store.items[li];
+        if (!passFilter(lit)) continue;
+        var lm = store.markers[lit.id];
+        if (!lm) continue;
+        if (markers[lit.id]) continue;
+        activeItems.push(lit); activeMarkers.push(lm);
+        markers[lit.id] = { marker: lm, item: lit, visKey: '', sel: false };
+      }
+    }
+  }
   function rebuildActiveMarkers() {
     if (!clusterer) return;
     if (activeMarkers.length) { try { clusterer.removeMarkers(activeMarkers); } catch (e) {} }
@@ -830,17 +874,8 @@
         markers[it.id] = { marker: m, item: it, visKey: '', sel: false };
       }
     });
-    // 실시간 차량신호(Worker) 레이어 — 샤드 경계와 무관하게 울산 전역 교차로를 그린다.
-    if (LIVE.enabled && LIVE.items.length) {
-      for (var li = 0; li < LIVE.items.length; li++) {
-        var lit = LIVE.items[li];
-        if (!passFilter(lit)) continue;
-        var lm = LIVE.markers[lit.id];
-        if (!lm) continue;
-        activeItems.push(lit); activeMarkers.push(lm);
-        markers[lit.id] = { marker: lm, item: lit, visKey: '', sel: false };
-      }
-    }
+    // 실시간 레이어 — 샤드 경계와 무관하게 교차로를 그린다(울산 차량신호 · 서울 보행신호 샘플).
+    addLiveOverlayMarkers();
     if (activeMarkers.length) {
       try { clusterer.addMarkers(activeMarkers); } catch (e) {}
     }
@@ -1555,6 +1590,7 @@
     updateAssistCtx();
     updateSignalHud();
     updateLiveBanner();
+    if (it.pedLive) fetchSeoulPed(it);
     if (opts.pan !== false) panToItem(it);
     return true;
   }
@@ -1572,7 +1608,7 @@
     } catch (e) {}
   }
   function kindLabelOf(it) {
-    if (it.locked) return it.demo ? '연동 예시 신호 · 테스트' : (it.vehicleLive ? '실시간 차량신호 · 참고용' : '실시간 연동 신호');
+    if (it.locked) return it.demo ? '연동 예시 신호 · 테스트' : (it.vehicleLive ? '실시간 차량신호 · 참고용' : (it.pedLive ? '실시간 보행신호 · 참고용' : '실시간 연동 신호'));
     if (it.type === 'cw') {
       if (it.osm) return 'OSM 신설 보완 · 횡단보도';
       return it.layer === 'ped' ? '보행신호 횡단보도' : '무신호 횡단보도';
@@ -1582,6 +1618,7 @@
   }
   function regionLabelOf(it) {
     if (it && it.vehicleLive) return '울산광역시';
+    if (it && it.pedLive) return '서울특별시';
     var r = REGION_BY_CODE[it.region];
     return regionCleanLabel(r);
   }
@@ -1603,13 +1640,15 @@
     if (isLocked) {
       clearNode($('wzLock'));
       $('wzLock').className = 'lock-note lg' + (it.demo ? '' : ' live-note');
-      var b = ce('b', '', it.demo ? '연동 예시 신호 · 수정 잠금' : (it.vehicleLive ? '실시간 차량신호 · 수정 잠금' : '실시간 연동 신호 · 수정 잠금'));
+      var b = ce('b', '', it.demo ? '연동 예시 신호 · 수정 잠금' : (it.vehicleLive ? '실시간 차량신호 · 수정 잠금' : (it.pedLive ? '실시간 보행신호 · 수정 잠금' : '실시간 연동 신호 · 수정 잠금')));
       $('wzLock').appendChild(b);
       $('wzLock').appendChild(document.createTextNode(it.demo
         ? '실시간 API 연동은 준비 중이에요. 이 지점은 잠금·표시 방식을 미리 보여 드리는 예시이며 숫자는 실제 신호가 아닌 시뮬레이션 값이에요. 로그인해도 시간을 맞출 수 없어요.'
         : (it.vehicleLive
           ? '행안부 15157604 울산광역시 실시간 차량신호(직진·좌회전 기준 · 보행신호 아님)라 로그인해도 시간을 맞출 수 없어요. 응답이나 값이 ' + Math.round(LIVE_STALE_MS / 1000) + '초 넘게 오래되면 배지가 「실시간 차량신호 · 참고용」에서 「연동 지연」으로 바뀝니다.'
-          : '공식 실시간 API(' + (it.lockSource || '행안부 15157604') + ')와 연동된 신호라 로그인해도 시간을 맞출 수 없어요. 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 배지가 「실시간 연동」에서 「연동 지연」으로 바뀝니다.')));
+          : (it.pedLive
+            ? '서울 T-Data 10381 실시간 보행신호(참고용)라 로그인해도 시간을 맞출 수 없어요. 이 교차로를 보고 있는 동안만 ' + Math.round(SEOUL_PED_POLL_MS / 1000) + '초마다 조회하고, 값이 ' + Math.round(LIVE_STALE_MS / 1000) + '초 넘게 오래되면 배지가 「실시간 보행신호 · 참고용」에서 「연동 지연」으로 바뀝니다.'
+            : '공식 실시간 API(' + (it.lockSource || '행안부 15157604') + ')와 연동된 신호라 로그인해도 시간을 맞출 수 없어요. 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 배지가 「실시간 연동」에서 「연동 지연」으로 바뀝니다.'))));
     }
     // 탭 가능 여부 (무신호 횡단은 보정 대상 아님)
     var tabM = $('tabMeasure');
@@ -1630,6 +1669,9 @@
     } else if (it.vehicleLive) {
       n.appendChild(ce('b', '', '🔒 실시간 API 연동 신호 — 로그인해도 수정 불가'));
       n.appendChild(document.createTextNode('출처: ' + (it.lockSource || '행안부 15157604') + '. 보행신호가 아닌 차량신호(직진·좌회전 기준) 참고용 값이며, 응답이나 값이 ' + Math.round(LIVE_STALE_MS / 1000) + '초 넘게 오래되면 「연동 지연」으로 표시돼요.'));
+    } else if (it.pedLive) {
+      n.appendChild(ce('b', '', '🔒 실시간 API 연동 신호 — 로그인해도 수정 불가'));
+      n.appendChild(document.createTextNode('출처: ' + (it.lockSource || '서울 T-Data 10381') + '. 보행신호 참고용 값이며, 지금 보고 있는 교차로만 ' + Math.round(SEOUL_PED_POLL_MS / 1000) + '초마다 새로 조회하고 닫으면 멈춰요. 값이 ' + Math.round(LIVE_STALE_MS / 1000) + '초 넘게 오래되면 「연동 지연」으로 표시돼요.'));
     } else {
       n.appendChild(ce('b', '', '🔒 실시간 API 연동 신호 — 로그인해도 수정 불가'));
       n.appendChild(document.createTextNode('출처: ' + (it.lockSource || '공식 실시간 API') + '. 값은 API가 자동으로 갱신하며, 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 없으면 「연동 지연」 상태로 표시돼요.'));
@@ -1640,6 +1682,14 @@
       var lst = itemState(it) === 'stale';
       var l2 = '현재 값 출처: ' + (lst ? '연동 지연(마지막 수신 차량신호 값)' : '실시간 차량신호 · 참고용') + ' · 보행신호 아님(직진·좌회전 기준)' + (it.live && it.live.regDt ? ' · 원본 갱신 ' + it.live.regDt : '');
       setText($('shSourceLine'), l2);
+      return;
+    }
+    if (it && it.pedLive) {
+      var pst = itemState(it);
+      var l3;
+      if (pst === 'idle') l3 = '현재 값 출처: 실시간 조회 전 · 서울 T-Data 10381 실시간 보행신호(탭하면 조회)';
+      else l3 = '현재 값 출처: ' + (pst === 'stale' ? '연동 지연(마지막 수신 보행신호 값)' : '실시간 보행신호 · 참고용') + ' · 서울 T-Data 10381' + (it.live && it.live.regDt ? ' · 원본 전송 ' + it.live.regDt : '');
+      setText($('shSourceLine'), l3);
       return;
     }
     var st = itemState(it);
@@ -1670,7 +1720,7 @@
     var head = ce('div', 'off-title');
     head.appendChild(ce('b', '', it.locked ? '실시간 API 정보' : '공공데이터 상세'));
     var r = REGION_BY_CODE[it.region];
-    head.appendChild(ce('span', '', (it.vehicleLive ? '울산광역시' : regionCleanLabel(r)) + (it.baseDate ? ' · ' + it.baseDate : '')));
+    head.appendChild(ce('span', '', (it.vehicleLive ? '울산광역시' : (it.pedLive ? '서울특별시' : regionCleanLabel(r))) + (it.baseDate ? ' · ' + it.baseDate : '')));
     box.appendChild(head);
     var grid = ce('div', 'off-grid');
     if (it.locked) {
@@ -1679,6 +1729,16 @@
         grid.appendChild(offCell('위치', '울산광역시', true));
         grid.appendChild(offCell('신호 종류', '차량신호(직진·좌회전) · 보행신호 아님', true));
         grid.appendChild(offCell('원본 갱신 시각', (it.live && it.live.regDt) ? it.live.regDt : '-', true));
+        grid.appendChild(offCell('수정 권한', '없음 · 잠금(읽기 전용)'));
+        grid.appendChild(offCell('상태 규칙', Math.round(LIVE_STALE_MS / 1000) + '초 초과 시 연동 지연'));
+        box.appendChild(grid);
+        return;
+      }
+      if (it.pedLive) {
+        grid.appendChild(offCell('연동 출처', it.lockSource || '서울 T-Data 10381', true));
+        grid.appendChild(offCell('위치', '서울특별시' + (it.road ? ' · ' + it.road : '') + ' (itstId ' + it.itstId + ')', true));
+        grid.appendChild(offCell('신호 종류', '보행신호(방향별) + 차량신호 참고용', true));
+        grid.appendChild(offCell('원본 전송 시각', (it.live && it.live.regDt) ? it.live.regDt : '-', true));
         grid.appendChild(offCell('수정 권한', '없음 · 잠금(읽기 전용)'));
         grid.appendChild(offCell('상태 규칙', Math.round(LIVE_STALE_MS / 1000) + '초 초과 시 연동 지연'));
         box.appendChild(grid);
@@ -1745,6 +1805,7 @@
     var it = itemById[selectedId];
     if (!it) return;
     if (it.vehicleLive) { renderVehicleLiveSheet(it, now); return; }
+    if (it.pedLive) { renderPedLiveSheet(it, now); return; }
     var cfg = getCfg(it);
     var st = stateAt(cfg, now);
     var b = boardStage(it, st, now);
@@ -2284,6 +2345,9 @@
     if (LIVE.enabled && filt.live && LIVE.items.length) {
       LIVE.items.forEach(function (it) { if (!seen[it.id]) { seen[it.id] = 1; arr.push(it); } });
     }
+    if (LIVE.enabled && filt.pedlive && PED.items.length) {
+      PED.items.forEach(function (it) { if (!seen[it.id]) { seen[it.id] = 1; arr.push(it); } });
+    }
     if (!arr.length && focusCode && shardCache.has(focusCode)) {
       shardCache.get(focusCode).items.forEach(function (it) { if (!seen[it.id]) { seen[it.id] = 1; arr.push(it); } });
     }
@@ -2296,6 +2360,7 @@
     if (st === 'demo') return '연동 예시';
     if (st === 'live') return '실시간';
     if (st === 'stale') return '연동 지연';
+    if (st === 'idle') return '조회 전';
     return '예시';
   }
   function syncNearFilterUI() {
@@ -2491,6 +2556,22 @@
         lc.appendChild(lb);
       }
     }
+    var pc = $('nationPedCard');
+    if (pc) {
+      var showPed = LIVE.enabled && PED.items.length > 0;
+      pc.hidden = !showPed;
+      if (showPed) {
+        clearNode(pc);
+        var ptxt = ce('div', 'lc-txt');
+        ptxt.appendChild(ce('b', '', '실시간 보행신호 · 참고용'));
+        ptxt.appendChild(ce('span', '', '서울 T-Data ' + PED.items.length + '곳(망원역 등) · 열면 그 교차로만 실시간 조회 · 실제 신호등 확인'));
+        pc.appendChild(ptxt);
+        var pb = ce('button', '', '보행신호 보기');
+        pb.type = 'button';
+        pb.addEventListener('click', function () { openSeoulPed(); });
+        pc.appendChild(pb);
+      }
+    }
     var actEl = $('nationActs');
     if (actEl) {
       clearNode(actEl);
@@ -2563,7 +2644,7 @@
   var LIVE_DIR_ORDER = ['nt', 'ne', 'et', 'se', 'st', 'sw', 'wt', 'nw'];
   var LIVE_MOVE_LABEL = { straight: '직진', left: '좌회전', uturn: '유턴', ped: '보행', bs: 'Bssg', bc: 'Bcsg' };
   var LIVE_MOVE_ORDER = ['straight', 'left', 'ped', 'uturn', 'bs', 'bc'];
-  var LIVE_STATE_LABEL = { go: '진행', clear: '전환', stop: '정지' };
+  var LIVE_STATE_LABEL = { go: '진행', clear: '전환', stop: '정지', caution: '주의', dark: '꺼짐' };
   function liveStateLabel(s) { return LIVE_STATE_LABEL[s] || s || '—'; }
   function readLiveConfig() {
     var el = document.querySelector('meta[name="live-api-base"]');
@@ -2641,7 +2722,7 @@
     updateNearbyList();
     updateSignalHud();
     updateLiveBanner();
-    if (selectedId && LIVE.byId[selectedId]) { updateSheetLive(Date.now()); updateSourceLine(LIVE.byId[selectedId]); }
+    if (selectedId && (LIVE.byId[selectedId] || PED.byId[selectedId])) { updateSheetLive(Date.now()); updateSourceLine(LIVE.byId[selectedId] || PED.byId[selectedId]); }
   }
   function buildLiveMarkers() {
     if (!(window.kakao && kakao.maps && kakao.maps.Marker)) return;
@@ -2667,6 +2748,9 @@
   function startLiveLayer() {
     if (!LIVE.enabled || LIVE.started) return;
     LIVE.started = true;
+    buildPedItems();
+    buildPedMarkers();
+    startPedPolling();
     LIVE.loading = Promise.all([
       liveFetchJson('/api/live/crossroads', 9000),
       liveFetchJson('/api/live/ulsan', 9000)
@@ -2676,6 +2760,7 @@
       buildLiveMarkers();
       updateNationPane();
       updateLiveBanner();
+      if (filt.pedlive) rebuildActiveMarkers();
       return true;
     }).catch(function (e) {
       LIVE.lastError = String((e && e.message) || e || 'live init failed');
@@ -2716,12 +2801,14 @@
     return p;
   }
   function liveStaleSweep(now, force) {
-    if (!LIVE.enabled || !LIVE.items.length) return;
+    if (!LIVE.enabled) return;
+    if ((!LIVE.items.length && !PED.items.length)) return;
     if (!force && now - LIVE.lastSweepAt < 1000) return;
     LIVE.lastSweepAt = now;
     var changed = false;
-    for (var i = 0; i < LIVE.items.length; i++) {
-      var it = LIVE.items[i];
+    var all = LIVE.items.concat(PED.items);
+    for (var i = 0; i < all.length; i++) {
+      var it = all[i];
       var stale = isApiStale(it, now);
       if (it._staleShown !== stale) {
         it._staleShown = stale;
@@ -2732,7 +2819,8 @@
     if (changed) {
       updateNearbyList();
       updateSignalHud();
-      if (selectedId && LIVE.byId[selectedId]) { updateSheetLive(now); updateSourceLine(LIVE.byId[selectedId]); }
+      var sel = selectedId ? (LIVE.byId[selectedId] || PED.byId[selectedId]) : null;
+      if (sel) { updateSheetLive(now); updateSourceLine(sel); }
     }
   }
   function liveServerNow(it, now) { return now + ((it.live && isNum(it.live.serverSkew)) ? it.live.serverSkew : 0); }
@@ -2801,6 +2889,7 @@
   function renderLiveDirs(it, now) {
     var box = $('shLiveDirs');
     if (!box) return;
+    if (isPedLive(it)) { renderPedLiveDirs(it, now, box); return; }
     if (!isVehicleLive(it)) { box.hidden = true; box._sig = ''; clearNode(box); return; }
     box.hidden = false;
     var stale = itemState(it) === 'stale';
@@ -2847,12 +2936,16 @@
     var b = $('liveBanner');
     if (!b) return;
     var it = selectedId ? itemById[selectedId] : null;
-    var inLive = LIVE.enabled && ((!!(it && it.vehicleLive)) || (!!filt.live && viewMode === 'shards' && (!!markersByCode['31140'] || focusCode === '31140')));
+    var inPed = LIVE.enabled && ((!!(it && it.pedLive)) || (!!filt.pedlive && !(it && it.vehicleLive)));
+    var inLive = LIVE.enabled && !inPed && ((!!(it && it.vehicleLive)) || (!!filt.live && viewMode === 'shards' && (!!markersByCode['31140'] || focusCode === '31140')));
     var inDemo = !LIVE.enabled && ((!!(it && it.demo)) || (!!filt.live && focusCode === '31140'));
-    var show = (inLive || inDemo) && !liveBannerHidden;
+    var show = (inPed || inLive || inDemo) && !liveBannerHidden;
     b.hidden = !show;
     if (show) {
-      if (inLive) {
+      if (inPed) {
+        setText($('liveBannerTitle'), '실시간 보행신호 · 참고용');
+        setText($('liveBannerText'), '서울 T-Data · 지금 보는 교차로만 실시간 조회 · 실제 신호등 확인');
+      } else if (inLive) {
         setText($('liveBannerTitle'), '실시간 차량신호 · 참고용');
         setText($('liveBannerText'), '울산 ' + fmtN(LIVE.activeCount || LIVE.items.length) + '곳 · 보행신호 아님(직진·좌회전 기준)');
       } else {
@@ -2865,6 +2958,7 @@
     if (!REGION_BY_CODE['31140'] || !map) return;
     liveBannerHidden = false;
     if (LIVE.enabled) {
+      if (filt.pedlive) { filt.pedlive = false; syncChipUI(); }
       filt.live = true;
       syncChipUI();
       flyToRegion('31140', { silent: true, keepSeg: true });
@@ -2892,6 +2986,310 @@
       else toast('울산 남구 연동 예시를 불러오지 못했어요.');
     })();
   }
+
+  /* ─────────── 서울 T-Data 10381 실시간 보행신호 (온디맨드) ───────────
+     · 지도에는 SEOUL_PED_SEEDS(실제 crsrd_map_info 좌표·이름)만 먼저 띄우고,
+       실시간 값은 「지금 보고 있는 교차로 1곳」만 Worker /api/live/seoul?itstId=… 로 10초마다 조회한다.
+     · 개발계정 1,000회/일 한도 보호: 보고 있는 동안만 폴링 + 기기당 하루 요청 상한(SEOUL_PED_DAILY_MAX). */
+  function pedDayKey() { var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function pedCallsToday() {
+    var o = readJson(SEOUL_PED_LS, null);
+    if (!o || o.date !== pedDayKey()) return 0;
+    return Math.max(0, Number(o.n) || 0);
+  }
+  function notePedRequest() {
+    var n = pedCallsToday() + 1;
+    writeJson(SEOUL_PED_LS, { date: pedDayKey(), n: n });
+    return n;
+  }
+  function pedBudgetLeft() { return Math.max(0, SEOUL_PED_DAILY_MAX - pedCallsToday()); }
+  function buildPedItems() {
+    if (PED.items.length) return;
+    SEOUL_PED_SEEDS.forEach(function (s) {
+      var it = {
+        id: 'api-seoul-' + s.itstId, itstId: s.itstId, type: 'sg', layer: 'pedlive', locked: true, timer: true, demo: false,
+        pedLive: true, vehicleLive: false,
+        title: s.name + ' 보행신호', road: s.name, jibun: '서울 T-Data 실시간 보행신호 · 참고용',
+        lat: s.lat, lon: s.lon, flags: 1, veh: 1, ped: 1, other: 0, time: '',
+        lockSource: '서울 T-Data 10381 · (실시간) 신호제어기 신호정보 및 잔여시간 현시 정보',
+        lockGreen: 0, lockWarn: 0, lockRed: 0,
+        apiLastAt: 0, apiStale: false, apiFetching: false, apiErr: '', live: null,
+        baseDate: '', region: '11', osm: false
+      };
+      PED.items.push(it); PED.byId[it.id] = it; itemById[it.id] = it;
+    });
+  }
+  function buildPedMarkers() {
+    if (!(window.kakao && kakao.maps && kakao.maps.Marker)) return;
+    if (Object.keys(PED.markers).length) return;
+    PED.items.forEach(function (it) {
+      var m = new kakao.maps.Marker({ position: new kakao.maps.LatLng(it.lat, it.lon), clickable: true });
+      (function (item) {
+        kakao.maps.event.addListener(m, 'click', function () {
+          if (Date.now() - lastDragEndAt < 350) return;
+          lastMarkerClickAt = Date.now();
+          selectItem(item.id, { pan: true });
+        });
+      })(it);
+      try { m.setImage(getMarkerImage(it, itemState(it), false)); m.setZIndex(1); } catch (e) {}
+      PED.markers[it.id] = m;
+    });
+    if (filt.pedlive) rebuildActiveMarkers();
+  }
+  function applySeoulPedPayload(it, j, now) {
+    if (!it || !j || j.ok === false) return false;
+    var served = isNum(j.servedAtMs) ? j.servedAtMs : now;
+    it.live = {
+      itstId: j.itstId || it.itstId, eqmnId: j.eqmnId || '',
+      regAtMs: j.trsmUtcTime, regDt: j.trsmLocal || '',
+      dirs: j.dirs || {}, servedAtMs: served, serverSkew: served - now
+    };
+    it.apiLastAt = now; it.apiStale = !!j.stale; it.apiErr = ''; it._liveDirSig = '';
+    PED.lastFetchAt = now; PED.loaded = true; PED.lastError = ''; PED.limitReached = pedBudgetLeft() <= 0;
+    refreshLiveVisuals();
+    return true;
+  }
+  function fetchSeoulPed(it, opts) {
+    opts = opts || {};
+    if (!LIVE.enabled || !it || !it.pedLive) return Promise.resolve(false);
+    if (PED.pollInFlight) return PED.pollInFlight;
+    if (pedBudgetLeft() <= 0) {
+      PED.limitReached = true;
+      it.apiErr = 'DAILY_LIMIT';
+      updateSheetLive(Date.now()); updateSourceLine(it); updateSignalHud();
+      return Promise.resolve(false);
+    }
+    notePedRequest();
+    it.apiFetching = true;
+    updateSheetLive(Date.now());
+    var p = liveFetchJson('/api/live/seoul?itstId=' + encodeURIComponent(it.itstId), LIVE_FETCH_TIMEOUT_MS).then(function (j) {
+      PED.pollInFlight = null; it.apiFetching = false;
+      return applySeoulPedPayload(it, j, Date.now());
+    }).catch(function (e) {
+      PED.pollInFlight = null; it.apiFetching = false;
+      PED.failCount++;
+      var msg = String((e && e.message) || e || 'seoul ped fetch failed');
+      it.apiErr = msg;
+      PED.lastError = msg;
+      liveStaleSweep(Date.now(), true);
+      updateSheetLive(Date.now()); updateSourceLine(it); updateSignalHud();
+      return false;
+    });
+    PED.pollInFlight = p;
+    return p;
+  }
+  function startPedPolling() {
+    if (PED.started) return;
+    PED.started = true;
+    if (PED.pollTimer) clearInterval(PED.pollTimer);
+    PED.pollTimer = setInterval(function () { pedPollTick(false); }, SEOUL_PED_POLL_MS);
+  }
+  function pedPollTick(force) {
+    if (!LIVE.enabled) return Promise.resolve(false);
+    if (document.hidden && !force) return Promise.resolve(false);
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it || !it.pedLive) return Promise.resolve(false);
+    if (sheetMode !== 'detail' && !force) return Promise.resolve(false);
+    // Worker 캐시(10초)와 같거나 짧은 간격의 중복 조회는 건너뛴다(한도 보호).
+    if (!force && PED.lastFetchAt > 0 && (Date.now() - PED.lastFetchAt) < (SEOUL_PED_POLL_MS - 500)) return Promise.resolve(false);
+    return fetchSeoulPed(it, { force: !!force });
+  }
+  function pedLiveLists(it, now) {
+    var ped = [], veh = [];
+    if (!it || !it.live || !it.live.dirs) return { ped: ped, veh: veh };
+    var sn = liveServerNow(it, now), reg = it.live.regAtMs;
+    var elapsed = isNum(reg) ? Math.max(0, sn - reg) : 0;
+    for (var di = 0; di < LIVE_DIR_ORDER.length; di++) {
+      var d = LIVE_DIR_ORDER[di], mv = it.live.dirs[d];
+      if (!mv) continue;
+      if (mv.ped) {
+        var pv = mv.ped;
+        var pRem = (pv.remMs == null || !isNum(pv.remMs)) ? null : Math.max(0, pv.remMs - elapsed);
+        ped.push({ dir: d, dirLabel: LIVE_DIR_LABEL[d] || d, state: pv.state, remMs: pRem, sec: pRem == null ? null : Math.ceil(pRem / 1000) });
+      }
+      if (mv.veh) {
+        for (var mi = 0; mi < LIVE_MOVE_ORDER.length; mi++) {
+          var m = LIVE_MOVE_ORDER[mi], v = mv.veh[m];
+          if (!v || m === 'ped') continue;
+          var vRem = (v.remMs == null || !isNum(v.remMs)) ? null : Math.max(0, v.remMs - elapsed);
+          veh.push({ dir: d, dirLabel: LIVE_DIR_LABEL[d] || d, move: m, moveLabel: LIVE_MOVE_LABEL[m] || m, state: v.state, remMs: vRem, sec: vRem == null ? null : Math.ceil(vRem / 1000) });
+        }
+      }
+    }
+    return { ped: ped, veh: veh };
+  }
+  function pedHighlight(it, now) {
+    var ms = pedLiveLists(it, now).ped;
+    if (!ms.length) return null;
+    var pick = null, i;
+    for (i = 0; i < ms.length; i++) { if (ms[i].state === 'go') { pick = ms[i]; break; } }
+    if (!pick) for (i = 0; i < ms.length; i++) { if (ms[i].state === 'clear') { pick = ms[i]; break; } }
+    if (!pick) for (i = 0; i < ms.length; i++) {
+      if (ms[i].state !== 'stop') continue;
+      if (pick === null || (ms[i].remMs != null && (pick.remMs == null || ms[i].remMs < pick.remMs))) pick = ms[i];
+    }
+    if (!pick) pick = ms[0];
+    return pick;
+  }
+  function renderPedLiveSheet(it, now) {
+    var board = $('board');
+    var stt = itemState(it);
+    var stale = stt === 'stale';
+    var pk = pedHighlight(it, now);
+    var phase = pk && pk.state === 'go' ? 'green' : 'red';
+    board.dataset.stage = 'live';
+    board.dataset.phase = phase;
+    board.classList.toggle('stale', stale);
+    var stageTxt, nextTxt, countTxt;
+    var sub = '보행신호 참고용 · 실제 신호등과 차량 정지 여부를 눈으로 확인' + (stale ? ' · 연동 지연' : '');
+    if (stt === 'idle') {
+      board.dataset.phase = 'red';
+      stageTxt = it.apiFetching ? '실시간 조회 중…' : '실시간 조회 준비';
+      countTxt = '—';
+      nextTxt = it.apiFetching ? '서울 T-Data에 지금 신호를 묻는 중' : '탭하면 이 교차로를 실시간 조회해요';
+    } else if (stale) {
+      stageTxt = '연동 지연 · 마지막 값';
+      countTxt = (pk && pk.sec != null) ? String(pk.sec) : '—';
+      nextTxt = pk ? (pk.dirLabel + '쪽 보행신호 ' + liveStateLabel(pk.state) + (pk.sec != null ? ' · ' + pk.sec + '초' : '')) : '방향별 보행신호 값 없음';
+    } else if (!pk) {
+      stageTxt = '실시간 보행신호 · 참고용';
+      countTxt = '—';
+      nextTxt = '방향별 보행신호 값 없음';
+    } else {
+      stageTxt = '실시간 보행신호 · ' + pk.dirLabel + '쪽 ' + liveStateLabel(pk.state);
+      countTxt = pk.sec != null ? String(pk.sec) : '—';
+      if (pk.state === 'go') nextTxt = pk.dirLabel + '쪽 횡단보도 초록 · 남은 ' + (pk.sec != null ? pk.sec + '초' : '시간 정보 없음');
+      else if (pk.state === 'clear') nextTxt = pk.dirLabel + '쪽 횡단보도 전환(깜빡임) · ' + (pk.sec != null ? pk.sec + '초' : '남은 시간 정보 없음');
+      else if (pk.state === 'stop') nextTxt = pk.dirLabel + '쪽 보행신호 빨강 · 다음 초록까지 ' + (pk.sec != null ? pk.sec + '초' : '시간 정보 없음');
+      else nextTxt = pk.dirLabel + '쪽 보행신호 ' + liveStateLabel(pk.state) + (pk.sec != null ? ' · ' + pk.sec + '초' : '');
+    }
+    setText($('shStage'), stageTxt);
+    setText($('shCount'), countTxt);
+    setText($('shNext'), nextTxt);
+    setText($('shSub'), sub);
+    $('soonBadge').hidden = true;
+    if (stt === 'idle') {
+      setBadge($('shBadge'), 'demo', it.apiFetching ? '실시간 조회 중…' : '실시간 조회 전');
+      setText($('shMeta'), (it.apiErr === 'DAILY_LIMIT' ? '오늘 조회 한도(' + SEOUL_PED_DAILY_MAX + '회)를 다 썼어요 · 내일 다시 조회 · ' : '서울 T-Data 10381 · ') + '로그인해도 수정 불가');
+    } else if (stale) {
+      setBadge($('shBadge'), 'stale', '연동 지연');
+      setText($('shMeta'), it.live ? ('마지막 수신 ' + fmtWhen(it.apiLastAt || now) + ' · 응답 지연 중(마지막 값 표시) · 보행신호 참고용 · 수정 불가') : ('실시간 응답을 받지 못했어요 · 잠시 후 다시 시도 · 수정 불가'));
+    } else {
+      setBadge($('shBadge'), 'live', '실시간 보행신호 · 참고용');
+      setText($('shMeta'), (PED.limitReached || it.apiErr === 'DAILY_LIMIT'
+        ? '오늘 조회 한도(' + SEOUL_PED_DAILY_MAX + '회) 도달 · 내일 다시 조회 · '
+        : '마지막 수신 방금 전 · ') + '로그인해도 수정 불가');
+    }
+    renderLiveDirs(it, now);
+  }
+  function renderPedLiveDirs(it, now, box) {
+    var stt = itemState(it);
+    if (stt === 'idle' && !it.live) {
+      box.hidden = false;
+      var sigI = it.id + '|I|' + (it.apiFetching ? 'F' : 'N') + '|' + (it.apiErr || '');
+      if (box._sig === sigI) return;
+      box._sig = sigI;
+      box.className = 'live-dirs ped';
+      clearNode(box);
+      var hi = ce('div', 'live-dirs-head');
+      hi.appendChild(ce('b', '', '방향별 보행신호 · 참고용'));
+      hi.appendChild(ce('span', '', '서울 T-Data 10381 · 온디맨드'));
+      box.appendChild(hi);
+      box.appendChild(ce('div', 'live-dirs-foot', it.apiFetching ? '서울 T-Data에 이 교차로의 실시간 보행신호를 묻는 중이에요…'
+        : (it.apiErr === 'DAILY_LIMIT' ? '오늘 실시간 조회 한도를 다 썼어요. 내일 다시 조회할 수 있어요.'
+          : (it.apiErr ? '실시간 응답을 받지 못했어요. 잠시 후 다시 시도해 주세요.' : '아직 조회하지 않은 교차로예요. 이 교차로를 열면 실시간 보행신호를 받아와요.'))));
+      return;
+    }
+    var stale = stt === 'stale';
+    var lists = pedLiveLists(it, now);
+    var sig = it.id + '|' + (stale ? 'S' : 'L') + '|' + lists.ped.map(function (x) { return 'p' + x.dir + x.state + x.sec; }).join(',') + '|' +
+      lists.veh.map(function (x) { return 'v' + x.dir + x.move + x.state + x.sec; }).join(',');
+    if (box._sig === sig) return;
+    box._sig = sig;
+    box.hidden = false;
+    box.className = 'live-dirs ped' + (stale ? ' stale' : '');
+    clearNode(box);
+    var head = ce('div', 'live-dirs-head');
+    head.appendChild(ce('b', '', '방향별 보행신호 · 참고용'));
+    head.appendChild(ce('span', '', '초록·빨강 남은 초 · 실제 신호등 확인'));
+    box.appendChild(head);
+    if (!lists.ped.length) {
+      box.appendChild(ce('div', 'live-dirs-foot', '이 교차로는 방향별 보행신호 값이 없어요.'));
+      return;
+    }
+    var grid = ce('div', 'ld-grid');
+    LIVE_DIR_ORDER.forEach(function (d) {
+      var list = lists.ped.filter(function (x) { return x.dir === d; });
+      if (!list.length) return;
+      var row = ce('div', 'ld-row');
+      row.setAttribute('data-dir', d);
+      row.appendChild(ce('span', 'ld-dir', LIVE_DIR_LABEL[d] || d));
+      var moves = ce('span', 'ld-moves');
+      list.forEach(function (x) {
+        var chip = ce('span', 'ld-chip ped ' + x.state);
+        chip.setAttribute('data-move', 'ped');
+        chip.setAttribute('data-state', x.state);
+        chip.setAttribute('data-dir', d);
+        chip.appendChild(ce('i', ''));
+        var txt = x.remMs == null ? ('보행 ' + liveStateLabel(x.state) + ' (남은 시간 없음)') : ('보행 ' + liveStateLabel(x.state) + ' ' + x.sec + '초');
+        chip.appendChild(document.createTextNode(txt));
+        moves.appendChild(chip);
+      });
+      row.appendChild(moves);
+      grid.appendChild(row);
+    });
+    box.appendChild(grid);
+    if (lists.veh.length) {
+      box.appendChild(ce('div', 'ld-sub-head', '같은 교차로 차량신호 · 참고용(보행신호 아님)'));
+      var grid2 = ce('div', 'ld-grid');
+      LIVE_DIR_ORDER.forEach(function (d) {
+        var list = lists.veh.filter(function (x) { return x.dir === d; });
+        if (!list.length) return;
+        var row = ce('div', 'ld-row veh-row');
+        row.setAttribute('data-dir', d);
+        row.appendChild(ce('span', 'ld-dir', LIVE_DIR_LABEL[d] || d));
+        var moves = ce('span', 'ld-moves');
+        list.forEach(function (x) {
+          var chip = ce('span', 'ld-chip veh ' + x.state);
+          chip.setAttribute('data-move', x.move);
+          chip.setAttribute('data-state', x.state);
+          chip.setAttribute('data-dir', d);
+          chip.appendChild(ce('i', ''));
+          var txt = x.remMs == null ? (x.moveLabel + ' ' + liveStateLabel(x.state) + ' (남은 시간 없음)') : (x.moveLabel + ' ' + liveStateLabel(x.state) + ' ' + x.sec + '초');
+          chip.appendChild(document.createTextNode(txt));
+          moves.appendChild(chip);
+        });
+        row.appendChild(moves);
+        grid2.appendChild(row);
+      });
+      box.appendChild(grid2);
+    }
+    box.appendChild(ce('div', 'live-dirs-foot', stale
+      ? '연동 지연 · 마지막 수신 값 기준입니다. 실제 횡단 전 반드시 신호등과 차량 정지 여부를 눈으로 확인하세요.'
+      : '서울 T-Data 실시간 보행신호 참고용 값입니다. 실제 횡단 전 반드시 신호등을 눈으로 확인하세요.'));
+  }
+  function openSeoulPed(itstId) {
+    if (!LIVE.enabled || !PED.items.length) {
+      toast('서울 실시간 보행신호는 Worker 주소를 연결한 뒤 열려요');
+      return null;
+    }
+    var it = itstId ? PED.byId['api-seoul-' + itstId] : PED.items[0];
+    if (!it || !map) return null;
+    liveBannerHidden = false;
+    filt.pedlive = true;
+    syncChipUI();
+    focusCode = null;
+    closeTransient('search');
+    if ($('searchInput')) { $('searchInput').value = it.road || '서울'; updateSearchClear(); }
+    try { map.setLevel(5); map.setCenter(new kakao.maps.LatLng(it.lat, it.lon)); } catch (e) {}
+    syncRegionChipUI();
+    rebuildActiveMarkers();
+    scheduleViewport(80);
+    updateLiveBanner();
+    selectItem(it.id, { pan: true, snap: 'mid' });
+    toast('서울 실시간 보행신호 · 참고용 · ' + (it.road || it.itstId));
+    return it.id;
+  }
   function pickHudItem() {
     var arr = activeItems && activeItems.length ? activeItems : [];
     if (!arr.length) return null;
@@ -2910,6 +3308,9 @@
   function updateSignalHud() {
     var el = $('signalHud');
     if (!el) return;
+    // 실시간 신호(차량 · 보행)를 보고 있을 때는 HUD 도 그 신호를 보여 준다.
+    var selLive = selectedId ? itemById[selectedId] : null;
+    if (selLive && (selLive.vehicleLive || selLive.pedLive)) hudItemId = selectedId;
     var it = hudItemId ? itemById[hudItemId] : null;
     var active = false;
     if (it) {
@@ -2922,7 +3323,13 @@
     }
     if (!it) { el.hidden = true; return; }
     el.hidden = false;
-    el.setAttribute('aria-label', (it.vehicleLive ? '가장 가까운 실시간 차량신호 ' : '가장 가까운 보행신호 ') + (it.title || '') + ' · 탭하면 상세 열기');
+    // 아이콘 구분: 차량신호(울산)는 신호등 아이콘, 보행신호는 보행자 아이콘
+    el.dataset.kind = it.vehicleLive ? 'vehicle' : 'ped';
+    var hudLabel = it.vehicleLive ? ('가장 가까운 실시간 차량신호 ' + (it.title || '') + ' · 탭하면 상세 열기')
+      : (it.pedLive ? ('가장 가까운 실시간 보행신호 ' + (it.title || '') + ' · 탭하면 상세 열기')
+        : ('가장 가까운 보행신호 ' + (it.title || '') + ' · 탭하면 상세 열기'));
+    el.setAttribute('aria-label', hudLabel);
+    el.setAttribute('title', hudLabel);
     updateSignalHudTick();
   }
   function updateSignalHudTick() {
@@ -2936,9 +3343,20 @@
       var sttL = itemState(it);
       var stageL = pkL && pkL.state === 'go' ? 'green' : 'red';
       setText($('hudCount'), pkL ? String(pkL.sec) : '—');
-      setText($('hudState'), sttL === 'stale' ? '연동 지연' : '실시간');
+      setText($('hudState'), sttL === 'stale' ? '차량 지연' : '차량 실시간');
       if (hudLastStage !== stageL) { hudLastStage = stageL; el.dataset.stage = stageL; }
       if (hudLastState !== sttL) { hudLastState = sttL; el.dataset.state = sttL; }
+      return;
+    }
+    if (it.pedLive) {
+      var nowP = Date.now();
+      var sttP = itemState(it);
+      var pkP = pedHighlight(it, nowP);
+      var stageP = pkP && pkP.state === 'go' ? 'green' : 'red';
+      setText($('hudCount'), (pkP && pkP.sec != null) ? String(pkP.sec) : '—');
+      setText($('hudState'), sttP === 'idle' ? '보행 조회 전' : sttP === 'stale' ? '보행 지연' : '보행 실시간');
+      if (hudLastStage !== stageP) { hudLastStage = stageP; el.dataset.stage = stageP; }
+      if (hudLastState !== sttP) { hudLastState = sttP; el.dataset.state = sttP; }
       return;
     }
     var cfg = getCfg(it);
@@ -2980,7 +3398,9 @@
     var st = itemState(it);
     var lbl = it.vehicleLive
       ? (st === 'stale' ? '연동 지연(실시간 차량신호 마지막 값)' : '실시간 차량신호 · 참고용(보행신호 아님 · 직진·좌회전 기준)')
-      : (st === 'live' ? '실시간 연동(API)' : st === 'stale' ? '연동 지연(API 마지막 값)' : st === 'demo' ? '연동 예시(테스트 시뮬레이션 · 실제 API 아님)' : st === 'measured' ? '주민 실측' : '예시값');
+      : it.pedLive
+        ? (st === 'stale' ? '연동 지연(실시간 보행신호 마지막 값)' : st === 'idle' ? '실시간 조회 전(서울 T-Data 보행신호)' : '실시간 보행신호 · 참고용(서울 T-Data 10381)')
+        : (st === 'live' ? '실시간 연동(API)' : st === 'stale' ? '연동 지연(API 마지막 값)' : st === 'demo' ? '연동 예시(테스트 시뮬레이션 · 실제 API 아님)' : st === 'measured' ? '주민 실측' : '예시값');
     return '현재 신호: ' + (it.title || '신호') + ' (' + it.id + ') · 데이터 출처: ' + lbl;
   }
   function updateAssistCtx() {
@@ -3971,6 +4391,29 @@
         toast('실시간 연동 표시를 껐어요');
         return;
       }
+      if (f === 'pedlive') {
+        if (!LIVE.enabled || !PED.items.length) {
+          toast('서울 실시간 보행신호는 Worker 주소를 연결한 뒤 열려요');
+          return;
+        }
+        if (!filt.pedlive) {
+          // 켜기: 서울 실시간 보행신호 샘플로 안내하고 첫 교차로를 바로 조회한다
+          var selPed = selectedId && itemById[selectedId] && itemById[selectedId].pedLive;
+          if (!selPed) { openSeoulPed(); return; }
+          filt.pedlive = true;
+          syncChipUI();
+          rebuildActiveMarkers();
+          updateNearbyList(); updateSignalHud(); updateLiveBanner();
+          return;
+        }
+        filt.pedlive = false;
+        syncChipUI();
+        rebuildActiveMarkers();
+        if (selectedId && itemById[selectedId] && itemById[selectedId].pedLive) backToHomeSheet('mid');
+        updateNearbyList(); updateSignalHud(); updateLiveBanner();
+        toast('서울 보행신호 표시를 껐어요');
+        return;
+      }
       filt[f] = !filt[f];
       syncChipUI();
       rebuildActiveMarkers();
@@ -4231,7 +4674,7 @@
         hudVisible: !$('signalHud').hidden, hudItemId: hudItemId,
         liveBanner: !$('liveBanner').hidden, demoStale: !!(it && it.demo && it.apiStale),
         activeBottomTab: activeBottomTab,
-        filt: { ped: !!filt.ped, sig: !!filt.sig, live: !!filt.live, nosig: !!filt.nosig },
+        filt: { ped: !!filt.ped, sig: !!filt.sig, live: !!filt.live, pedlive: !!filt.pedlive, nosig: !!filt.nosig },
         favOnly: !!favOnly, desktopPanel: isDesktopPanel(),
         myTabLabel: $('myTabLab') ? $('myTabLab').textContent : '',
         markerRel: mapReady ? 'ok' : 'pending'
@@ -4257,7 +4700,7 @@
     liveState: function () {
       var it = selectedId ? itemById[selectedId] : null;
       var liveSel = null;
-      if (it && it.vehicleLive) {
+      if (it && (it.vehicleLive || it.pedLive)) {
         var dirs = [];
         var box = $('shLiveDirs');
         if (box && !box.hidden) {
@@ -4265,17 +4708,34 @@
           for (var i = 0; i < rows.length; i++) {
             var chips = rows[i].querySelectorAll('.ld-chip');
             for (var j = 0; j < chips.length; j++) {
-              dirs.push({ dir: rows[i].getAttribute('data-dir'), move: chips[j].getAttribute('data-move'), state: chips[j].getAttribute('data-state'), text: chips[j].textContent });
+              dirs.push({
+                dir: chips[j].getAttribute('data-dir') || rows[i].getAttribute('data-dir'),
+                move: chips[j].getAttribute('data-move'), state: chips[j].getAttribute('data-state'), text: chips[j].textContent,
+                kind: String(chips[j].className).indexOf('ped') >= 0 ? 'ped' : 'veh'
+              });
             }
           }
         }
         liveSel = {
-          id: it.id, title: it.title, state: itemState(it), badge: $('shBadge') ? $('shBadge').textContent : '',
+          id: it.id, itstId: it.itstId || null, pedLive: !!it.pedLive, title: it.title, state: itemState(it), badge: $('shBadge') ? $('shBadge').textContent : '',
           meta: $('shMeta') ? $('shMeta').textContent : '', kind: $('shKind') ? $('shKind').textContent : '',
           stage: $('board').dataset.stage, phase: $('board').dataset.phase,
           stageTxt: $('shStage').textContent, count: $('shCount').textContent, next: $('shNext').textContent, sub: $('shSub').textContent,
           dirs: dirs, dirsHidden: $('shLiveDirs') ? $('shLiveDirs').hidden : null,
-          dirsHead: box && box.querySelector('.live-dirs-head') ? box.querySelector('.live-dirs-head').textContent : ''
+          dirsHead: box && box.querySelector('.live-dirs-head') ? box.querySelector('.live-dirs-head').textContent : '',
+          regDt: (it.live && it.live.regDt) || '', trsmUtcTime: (it.live && isNum(it.live.regAtMs)) ? it.live.regAtMs : null,
+          apiFetching: !!it.apiFetching, apiErr: it.apiErr || ''
+        };
+      }
+      var hudEl = $('signalHud');
+      var hudInfo = null;
+      if (hudEl) {
+        var pedIco = hudEl.querySelector('.hud-ico-ped'), vehIco = hudEl.querySelector('.hud-ico-veh');
+        hudInfo = {
+          hidden: hudEl.hidden, kind: hudEl.dataset.kind || '', state: $('hudState') ? $('hudState').textContent : '',
+          count: $('hudCount') ? $('hudCount').textContent : '', itemId: hudItemId, label: hudEl.getAttribute('aria-label') || '',
+          pedIconVisible: pedIco ? getComputedStyle(pedIco).display !== 'none' : null,
+          vehIconVisible: vehIco ? getComputedStyle(vehIco).display !== 'none' : null
         };
       }
       return {
@@ -4289,6 +4749,17 @@
         liveCount: LIVE.items.filter(function (x) { return itemState(x) === 'live'; }).length,
         demoItems: Object.keys(itemById).filter(function (id) { return itemById[id].demo; }).length,
         selected: liveSel,
+        ped: {
+          seeds: SEOUL_PED_SEEDS.length, items: PED.items.length, markers: Object.keys(PED.markers).length,
+          activeOnMap: activeItems.filter(function (x) { return x.pedLive; }).length,
+          pollTimer: !!PED.pollTimer, pollInFlight: !!PED.pollInFlight, requestsToday: pedCallsToday(), dailyMax: SEOUL_PED_DAILY_MAX,
+          budgetLeft: pedBudgetLeft(), limitReached: !!PED.limitReached, loaded: PED.loaded,
+          lastFetchAt: PED.lastFetchAt, lastError: PED.lastError, failCount: PED.failCount
+        },
+        filtPedLive: !!filt.pedlive,
+        nationPedCard: $('nationPedCard') ? $('nationPedCard').textContent : '',
+        chipPedLive: document.querySelector('#chips .chip[data-f="pedlive"]') ? document.querySelector('#chips .chip[data-f="pedlive"]').textContent.trim() : '',
+        hud: hudInfo,
         wizardHidden: $('wizardPane') ? $('wizardPane').hidden : null,
         wzLockHidden: $('wzLock') ? $('wzLock').hidden : null,
         wzLockText: $('wzLock') ? $('wzLock').textContent : '',
@@ -4304,7 +4775,7 @@
     refreshLive: function () { return livePollTick(true); },
     setLiveDelay: function (ms) {
       var now = Date.now(), n = 0, d = Math.max(0, Number(ms) || 0);
-      LIVE.items.forEach(function (it) {
+      LIVE.items.concat(PED.items).forEach(function (it) {
         it.apiStale = false;
         it.apiLastAt = now - d;
         it._staleShown = undefined;
@@ -4313,11 +4784,22 @@
       });
       LIVE.lastSweepAt = 0;
       liveStaleSweep(now, true);
-      if (selectedId && LIVE.byId[selectedId]) { updateSheetLive(now); updateSourceLine(LIVE.byId[selectedId]); }
+      var sel = selectedId ? (LIVE.byId[selectedId] || PED.byId[selectedId]) : null;
+      if (sel) { updateSheetLive(now); updateSourceLine(sel); updateSignalHud(); }
       return n;
     },
     selectLiveFirst: function () { var l = LIVE.items[0]; return l ? selectItem(l.id, { pan: false }) : false; },
     liveIds: function () { return LIVE.items.map(function (x) { return x.id; }); },
+    /* 서울 T-Data 실시간 보행신호(온디맨드) 검증용 훅 */
+    openSeoulPed: function (itstId) { return openSeoulPed(itstId); },
+    selectSeoulPed: function (itstId) { var it = PED.byId['api-seoul-' + itstId]; return it ? selectItem(it.id, { pan: false }) : false; },
+    refreshSeoulPed: function () { return pedPollTick(true); },
+    tickSeoulPed: function () { return pedPollTick(false); },
+    ageSeoulPed: function (ms) { PED.lastFetchAt = Date.now() - Math.max(0, Number(ms) || 0); return PED.lastFetchAt; },
+    setSheetSnap: function (snap) { applySheetSnap(snap); return sheetSnap; },
+    seoulPedSeeds: function () { return PED.items.map(function (x) { return { id: x.id, itstId: x.itstId, name: x.road, lat: x.lat, lon: x.lon }; }); },
+    seoulPedCalls: function () { return { today: pedCallsToday(), max: SEOUL_PED_DAILY_MAX, byDay: pedDayKey() }; },
+    resetSeoulPedCalls: function () { try { localStorage.removeItem(SEOUL_PED_LS); } catch (e) {} return pedCallsToday(); },
     regionCodes: function () { return REGIONS.map(function (r) { return r.code; }); },
     featuredCodes: function () { return visibleFeaturedCodes(); },
     remoteSetting: function (row) { onRemoteSetting({ new: row }); },

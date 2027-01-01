@@ -72,6 +72,7 @@
         <button type="button" class="chip on" data-f="ped" aria-pressed="true">보행신호</button>
         <button type="button" class="chip on" data-f="sig" aria-pressed="true">신호등</button>
         <button type="button" class="chip" data-f="live" aria-pressed="false">실시간 연동</button>
+        <button type="button" class="chip" data-f="pedlive" aria-pressed="false">서울 보행신호</button>
         <button type="button" class="chip" data-f="nosig" aria-pressed="false">무신호</button>
       </div>
       <span class="chip-sep" aria-hidden="true"></span>
@@ -94,10 +95,11 @@
   </button>
 </div>
 
-<!-- ─────────── 왼쪽 미니 HUD: 가장 가까운 보행신호 남은 초 ─────────── -->
-<button type="button" id="signalHud" class="signal-hud" hidden aria-label="가장 가까운 보행신호 상태 · 탭하면 상세 열기" title="가장 가까운 보행신호 · 탭하면 상세 열기">
+<!-- ─────────── 왼쪽 미니 HUD: 가장 가까운 신호 남은 초 (보행자 아이콘 / 차량신호는 신호등 아이콘) ─────────── -->
+<button type="button" id="signalHud" class="signal-hud" data-kind="ped" hidden aria-label="가장 가까운 보행신호 상태 · 탭하면 상세 열기" title="가장 가까운 보행신호 · 탭하면 상세 열기">
   <span class="hud-ico" aria-hidden="true">
-    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4.6" r="1.9" fill="currentColor" stroke="none"/><path d="M12.6 8.3 11.4 14l-2.9 5.2M11.4 14l3.8 4.6M12.2 10.2l3.6 2.4M11.8 10.2l-3.4 2.1"/></svg>
+    <svg class="hud-ico-ped" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="4.6" r="1.9" fill="currentColor" stroke="none"/><path d="M12.6 8.3 11.4 14l-2.9 5.2M11.4 14l3.8 4.6M12.2 10.2l3.6 2.4M11.8 10.2l-3.4 2.1"/></svg>
+    <svg class="hud-ico-veh" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7.2" y="2.6" width="9.6" height="17.2" rx="3.4"/><circle cx="12" cy="7" r="1.9" fill="#FF8A8A" stroke="none"/><circle cx="12" cy="11.8" r="1.9" fill="currentColor" opacity=".45" stroke="none"/><circle cx="12" cy="16.6" r="1.9" fill="#8AF0B8" stroke="none"/><path d="M12 19.8v1.8M9.4 21.6h5.2"/></svg>
   </span>
   <span class="hud-count"><b id="hudCount">--</b><small>초</small></span>
   <span class="hud-state" id="hudState">예시</span>
@@ -262,6 +264,7 @@
       <div class="sec-head"><b>실측 현황</b><span id="nationMeasSub"></span></div>
       <div id="nationMeas" class="stat-row"></div>
       <div id="nationLiveCard" class="live-card" hidden></div>
+      <div id="nationPedCard" class="live-card ped" hidden></div>
       <div id="nationActs" class="mini-list"></div>
     </div>
   </div>
