@@ -144,7 +144,7 @@
   var alertOn = false, alertForId = null, alertArmed = true, alertAudio = null;
   var walkJudgeSig = '', deepLinkHandled = false;
   var deepLinkState = { status: 'idle', id: '', region: '' };   // 공유 링크 처리 상태 (idle → pending → opened | not-found | coords)
-  var deepLinkStartedAt = 0;
+  var deepLinkStartedAt = 0, deepLinkSeq = 0, deepLinkSyncUrl = false;
   /* 공유 링크로 열 때 확대 레벨. 클러스터러 minLevel=4 라서 L3 이면 클러스터에 묶이지 않고
      선택한 마커가 파란 테두리로 바로 보인다. (L3 ≈ 500m 뷰 · 시트 위 가시 영역에 마커가 온다) */
   var DEEP_LINK_LEVEL = 3;
@@ -1092,6 +1092,55 @@
 
   /* ─────────── 검색 ─────────── */
   var searchEntries = [], searchResults = [], searchIdx = -1, searchOpen = false;
+  var sigPreviewTried = {};
+  /* 신호 코드(공유 링크 ?signal=<id> 와 같은 ID) — 검색창에 직접 입력·붙여넣기 하면 바로 찾는다.
+     · sg-/cw-/osm-/tgis-<5자리 시군구 코드>-<해시> · api-seoul-<id> · api-ulsan-<id> · 레거시 s-/c-/o- */
+  var SIGNAL_CODE_RES = [
+    /^(?:sg|cw|osm|tgis)-\d{5}-[a-z0-9]{4,}$/,
+    /^api-seoul-\d+$/,
+    /^api-ulsan-[a-z0-9][a-z0-9-]*$/,
+    /^[sc]-\d+$/,
+    /^o-(?:\d+|[cs]_\d+)$/
+  ];
+  function normalizeSignalCode(s) {
+    return String(s == null ? '' : s).trim().replace(/^[\s"'“”‘’<(\[]+/, '').replace(/[\s"'“”‘’>)\],.;]+$/, '').toLowerCase();
+  }
+  function isSignalCode(id) {
+    if (!id) return false;
+    for (var i = 0; i < SIGNAL_CODE_RES.length; i++) if (SIGNAL_CODE_RES[i].test(id)) return true;
+    return false;
+  }
+  /* 입력값에서 신호 코드를 뽑는다. 공유 링크 전체(…?signal=<id> · …&id=<id>)를 붙여넣어도 ID만 꺼낸다. */
+  function extractSignalCode(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return null;
+    var um = s.match(/[?&](?:signal|id)=([^&#\s]+)/i);
+    if (um) {
+      var v = um[1];
+      try { v = decodeURIComponent(v); } catch (e) {}
+      v = normalizeSignalCode(v);
+      return { id: v, fromUrl: true, valid: isSignalCode(v) };
+    }
+    var n = normalizeSignalCode(s.replace(/\s+/g, ''));
+    return { id: n, fromUrl: false, valid: isSignalCode(n) };
+  }
+  /* 신호 코드처럼 보이는데 아직 형식이 덜 갖춰진 입력(예: sg-52113 · 신호 링크) */
+  function looksLikeSignalCode(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return false;
+    if (/[?&](?:signal|id)=/i.test(s)) return true;
+    s = normalizeSignalCode(s.replace(/\s+/g, ''));
+    return /^(?:sg|cw|osm|tgis|api|s|c|o)-/.test(s);
+  }
+  function signalCodeEntry(id) {
+    var it = itemById[id] || null;
+    var sub = '입력한 코드의 신호등을 바로 찾아 열어요';
+    if (it) {
+      var reg = regionLabelOf(it);
+      sub = (reg ? reg + ' · ' : '') + (it.title || '신호등');
+    }
+    return { type: 'signal', id: id, label: id, sub: sub };
+  }
   function buildSearchEntries() {
     searchEntries = [{ type: 'all', label: '대한민국 전체', sub: '전국 개요로 돌아가기', cnt: INDEX.totals.items, ico: 'all' }];
     REGIONS.forEach(function (r) {
@@ -1103,9 +1152,15 @@
     });
   }
   function renderSearchDrop(query) {
-    var q = String(query || '').toLowerCase().replace(/\s+/g, '');
+    var raw = String(query || '');
+    var q = raw.toLowerCase().replace(/\s+/g, '');
+    var sig = extractSignalCode(raw);
+    var codeHit = (sig && sig.valid) ? sig.id : '';
+    var codeLike = !codeHit && looksLikeSignalCode(raw);
     var list;
-    if (!q) {
+    if (codeHit) {
+      list = [signalCodeEntry(codeHit)];
+    } else if (!q) {
       var picks = visibleFeaturedCodes();
       list = [searchEntries[0]];
       picks.forEach(function (code) {
@@ -1131,12 +1186,33 @@
     var drop = $('searchDrop');
     clearNode(drop);
     if (!list.length) {
-      var empty = ce('div', 'sdi-empty');
-      empty.appendChild(ce('b', '', '검색 결과가 없어요.'));
-      empty.appendChild(document.createTextNode(' 시·군·구 이름(예: 유성구, 동작구, 수원시)으로 찾아보세요.'));
+      var empty = ce('div', 'sdi-empty' + (codeLike ? ' code' : ''));
+      if (codeLike) {
+        empty.appendChild(ce('b', '', '신호 코드를 확인해 주세요.'));
+        empty.appendChild(document.createTextNode(' 예: sg-52113-caa378 · 공유 링크를 붙여넣어도 바로 찾아요.'));
+      } else {
+        empty.appendChild(ce('b', '', '검색 결과가 없어요.'));
+        empty.appendChild(document.createTextNode(' 시·군·구 이름(예: 유성구, 동작구, 수원시)이나 신호 코드로 찾아보세요.'));
+      }
       drop.appendChild(empty);
     } else {
       list.forEach(function (e, i) {
+        if (e.type === 'signal') {
+          var sbtn = ce('button', 'sdi sdi-code');
+          sbtn.type = 'button'; sbtn.setAttribute('role', 'option'); sbtn.setAttribute('data-i', String(i)); sbtn.setAttribute('data-code', e.id);
+          var sico = ce('span', 'sdi-ico code');
+          sico.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.2"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M12 2.4v3M12 18.6v3M2.4 12h3M18.6 12h3"/></svg>';
+          var smain = ce('span', 'sdi-main');
+          var slab = ce('span', 'sdi-label');
+          slab.appendChild(ce('span', 'sdi-code-tag', '신호 코드'));
+          slab.appendChild(document.createTextNode(e.id));
+          smain.appendChild(slab);
+          smain.appendChild(ce('span', 'sdi-sub', e.sub));
+          sbtn.appendChild(sico); sbtn.appendChild(smain); sbtn.appendChild(ce('span', 'sdi-go', '바로 찾기'));
+          sbtn.addEventListener('click', function () { chooseSearchEntry(e); });
+          drop.appendChild(sbtn);
+          return;
+        }
         var btn = ce('button', 'sdi');
         btn.type = 'button'; btn.setAttribute('role', 'option'); btn.setAttribute('data-i', String(i));
         var ico = ce('span', 'sdi-ico' + (e.type === 'all' ? ' all' : (e.legacy ? ' eco' : (e.demo ? ' demo' : ''))));
@@ -1148,15 +1224,28 @@
         var main = ce('span', 'sdi-main');
         main.appendChild(ce('span', 'sdi-label', e.label + (e.type === 'region' && e.demo ? ' · 연동 예시' : (e.type === 'region' && e.locked ? ' · 실시간' : ''))));
         main.appendChild(ce('span', 'sdi-sub', e.sub));
-        var cnt = ce('span', 'sdi-cnt', e.type === 'all' ? fmtN(e.cnt) + '곳' : fmtN(e.cnt) + '곳');
+        var cnt = ce('span', 'sdi-cnt', fmtN(e.cnt) + '곳');
         btn.appendChild(ico); btn.appendChild(main); btn.appendChild(cnt);
         btn.addEventListener('click', function () { chooseSearchEntry(e); });
         drop.appendChild(btn);
       });
+      if (!q) drop.appendChild(ce('div', 'sdi-tip', '신호 코드나 공유 링크를 붙여넣으면 그 신호로 바로 이동해요'));
     }
     drop.hidden = false;
     searchOpen = true;
     $('searchInput').setAttribute('aria-expanded', 'true');
+    /* 목록에 뜬 코드의 실제 신호 이름을 메모리 샤드에서 바로 보강(네트워크 없음) */
+    if (codeHit && !itemById[codeHit] && !sigPreviewTried[codeHit]) {
+      var rc = regionCodeFromSignalId(codeHit);
+      if (rc && REGION_BY_CODE[rc]) {
+        sigPreviewTried[codeHit] = 1;
+        getShard(rc).then(function () {
+          if (!itemById[codeHit] || !searchOpen) return;
+          var cur = extractSignalCode($('searchInput').value);
+          if (cur && cur.valid && cur.id === codeHit) renderSearchDrop($('searchInput').value);
+        }, function () {});
+      }
+    }
   }
   function openSearch() { if (searchOpen) return; closeTransient('search'); renderSearchDrop($('searchInput').value); }
   function closeSearch() {
@@ -1166,6 +1255,14 @@
     $('searchInput').setAttribute('aria-expanded', 'false');
   }
   function chooseSearchEntry(e) {
+    if (!e) return;
+    if (e.type === 'signal') {
+      closeSearch();
+      if ($('searchInput')) { $('searchInput').value = e.id; $('searchInput').blur(); }
+      updateSearchClear();
+      jumpToSignalCode(e.id);
+      return;
+    }
     closeSearch();
     if ($('searchInput')) { $('searchInput').value = e.label; $('searchInput').blur(); }
     updateSearchClear();
@@ -1228,6 +1325,7 @@
     if (!r || !map) return;
     opts = opts || {};
     clearSelectionForNav();
+    clearSignalUrl();
     focusCode = code;
     // 실시간 연동 칩은 실제 표시 상태와 항상 일치시킨다: 예시 지역에서는 켜짐, 다른 지역에서는 꺼짐
     var wantLive = !!r.lockedDemo;
@@ -1247,6 +1345,7 @@
   function flyToKorea(opts) {
     opts = opts || {};
     clearSelectionForNav();
+    clearSignalUrl();
     focusCode = null;
     if (filt.live) { filt.live = false; syncChipUI(); }
     try {
@@ -1880,6 +1979,7 @@
     opts = opts || {};
     if (selectedId && selectedId !== id) { refreshMarkerVisual(selectedId); resetAlert(); }
     selectedId = id;
+    if (id !== deepLinkState.id) clearSignalUrl();   // 공유 링크로 열어 둔 주소(?signal=)는 다른 신호를 고르면 지운다
     wzTab = 'tap';
     resetWizard(false);
     renderSheetStatic(it);
@@ -4511,6 +4611,16 @@
     /* 짧은 공유 링크: ?signal=<id> (예전 ?lat&lng&id=… 링크도 계속 열린다) */
     return location.origin + location.pathname + '?signal=' + encodeURIComponent(it.id);
   }
+  /* 주소창의 ?signal=<id> 를 맞춘다 — 새 방문 기록을 남기지 않는 replaceState 라 뒤로가기 동작은 그대로다. */
+  function replaceSignalUrl(id) {
+    try {
+      var want = location.pathname + (id ? '?signal=' + encodeURIComponent(id) : '') + (location.hash || '');
+      if ((location.pathname + location.search + location.hash) !== want) history.replaceState(history.state, '', want);
+    } catch (e) {}
+  }
+  function clearSignalUrl() {
+    if (/[?&](?:signal|id)=/.test(location.search)) replaceSignalUrl('');
+  }
   function fallbackCopy(text) {
     try {
       var ta = document.createElement('textarea');
@@ -4622,6 +4732,7 @@
     if (!it || !mapReady || !map) return;
     deepLinkState.status = 'opened';
     deepLinkState.region = it.region || '';
+    if (deepLinkSyncUrl) { deepLinkSyncUrl = false; replaceSignalUrl(it.id); }   // 검색 코드로 찾은 경우 주소창도 공유 링크로 맞춤
     if (it.layer && Object.prototype.hasOwnProperty.call(filt, it.layer) && !filt[it.layer]) {
       filt[it.layer] = true;     // 무신호 횡단보도 · 서울 보행신호 · 울산 차량신호는 기본 OFF → 공유 링크로 들어오면 자동 ON
       syncChipUI();
@@ -4651,19 +4762,22 @@
       }, 430);
     });
   }
-  function handleDeepLink() {
-    if (deepLinkHandled) return; deepLinkHandled = true;
-    var d = parseDeepLink();
-    if (!d) return;
+  /* 공유 링크(?signal=)와 검색창 신호 코드가 함께 쓰는 이동 경로.
+     opts.syncUrl 이면 실제로 찾아 열었을 때 주소창도 ?signal=<id> 로 맞춘다. */
+  function runDeepLink(d, opts) {
+    opts = opts || {};
+    var seq = ++deepLinkSeq;
     deepLinkState.id = d.id || '';
     deepLinkState.status = 'pending';
+    deepLinkState.region = '';
     deepLinkStartedAt = Date.now();
+    deepLinkSyncUrl = !!opts.syncUrl;
     /* 좌표만 있는 옛 링크: 그 위치로 이동만 (선택 없음) */
     if (!d.id) {
       var rr0 = guessRegionForPoint(d.lat, d.lng);
       if (rr0 && REGION_BY_CODE[rr0.code]) {
         focusCode = rr0.code; liveBannerHidden = false; syncRegionChipUI(); updateLiveBanner();
-        getShard(rr0.code).then(function () { scheduleViewport(60); }).catch(function () {});
+        getShard(rr0.code).then(function () { if (seq === deepLinkSeq) scheduleViewport(60); }).catch(function () {});
       }
       centerMapOnPoint(d.lat, d.lng, 4);
       scheduleViewport(80);
@@ -4672,15 +4786,29 @@
     }
     var guardMs = /^api-ulsan-/.test(d.id) ? 24000 : 12000;   // 울산 실시간은 Worker 응답을 기다리느라 조금 더 준다
     var guard = setInterval(function () {
-      if (deepLinkState.status !== 'pending') { clearInterval(guard); guard = 0; return; }
+      if (seq !== deepLinkSeq || deepLinkState.status !== 'pending') { clearInterval(guard); guard = 0; return; }
       if (Date.now() - deepLinkStartedAt >= guardMs) { clearInterval(guard); guard = 0; deepLinkNotFound(); }
     }, 400);
     resolveSharedSignal(d, function (it) {
       if (guard) { clearInterval(guard); guard = 0; }
+      if (seq !== deepLinkSeq) return;
       if (deepLinkState.status === 'not-found' || deepLinkState.status === 'opened') return;
       if (!it) { deepLinkNotFound(); return; }
       openSharedSignal(it);
     });
+  }
+  function handleDeepLink() {
+    if (deepLinkHandled) return; deepLinkHandled = true;
+    var d = parseDeepLink();
+    if (!d) return;
+    runDeepLink(d);
+  }
+  /* 검색창에 입력·붙여넣은 신호 코드로 바로 찾아 연다 — 다른 탭(내 길·MY 등)에 있어도 지도·상세 시트로 전환 */
+  function jumpToSignalCode(id) {
+    var code = normalizeSignalCode(id);
+    if (!isSignalCode(code)) { toast('신호 코드 형식을 확인해 주세요'); return false; }
+    runDeepLink({ id: code, lat: null, lng: null }, { syncUrl: true });
+    return true;
   }
   /* ─────────── AI 도우미 (초록불 도우미 · Workers AI /api/ai/help) ─────────── */
   var assistOpen = false;
@@ -6188,6 +6316,14 @@
     si.addEventListener('input', function () { updateSearchClear(); renderSearchDrop(si.value); });
     si.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { closeSearch(); si.blur(); return; }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (searchResults.length) { chooseSearchEntry(searchResults[searchIdx >= 0 ? searchIdx : 0]); return; }
+        var direct = extractSignalCode(si.value);
+        if (direct && direct.valid) { closeSearch(); si.blur(); jumpToSignalCode(direct.id); return; }
+        if (looksLikeSignalCode(si.value)) { closeSearch(); si.blur(); toast('신호 코드 형식을 확인해 주세요'); }
+        return;
+      }
       if (!searchResults.length) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -6196,9 +6332,6 @@
         var nodes = $('searchDrop').querySelectorAll('.sdi');
         for (var i = 0; i < nodes.length; i++) nodes[i].classList.toggle('on', i === searchIdx);
         if (nodes[searchIdx]) nodes[searchIdx].scrollIntoView({ block: 'nearest' });
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        chooseSearchEntry(searchResults[searchIdx >= 0 ? searchIdx : 0]);
       }
     });
     $('searchClear').addEventListener('click', function (e) {
@@ -8246,6 +8379,8 @@
     remoteComment: function (payload) { applyRemoteComment(payload); },
     cloudComments: function (id) { return readComments(id || selectedId); },
     search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); },
+    signalCode: function (raw) { return extractSignalCode(raw); },
+    jumpSignalCode: function (id) { return jumpToSignalCode(id); },
     gw: gwDebugApi
   };
 })();
