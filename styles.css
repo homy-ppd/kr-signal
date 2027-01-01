@@ -323,26 +323,37 @@ body.sheet-full .map-ctrls { opacity: 0; pointer-events: none; }
 .mc-compass.rot-on .cmp-north { fill: #EF4444; }
 .mc-compass.rot-on .cmp-south { fill: #6B7684; }
 
-/* 바텀 시트 바로 위 원형 내 위치(실시간 추적) 버튼 */
+/* 바텀 시트 바로 위 원형 내 위치 버튼 — 3단계: off(중립) → follow(파랑 · 북쪽 위) → heading(파랑 · 진행 방향 화살표) */
 .loc-fab {
   position: fixed; right: calc(10px + env(safe-area-inset-right, 0px));
   bottom: calc(var(--sheet-h, 360px) + 10px + env(safe-area-inset-bottom, 0px)); z-index: 26;
   width: 40px; height: 40px; padding: 0; border-radius: 50%; border: var(--float-border);
-  background: rgba(255, 255, 255, .97); color: var(--ink); cursor: pointer;
+  background: rgba(255, 255, 255, .97); color: #7C8794; cursor: pointer;
   box-shadow: var(--sh-2);
   display: inline-flex; align-items: center; justify-content: center;
   transition: bottom .28s var(--ease), background .18s, color .18s, box-shadow .18s, opacity .2s, transform .12s;
 }
+.loc-fab .li { display: none; }
+.loc-fab[data-loc-mode="off"] .li-off { display: block; }
+.loc-fab[data-loc-mode="follow"] .li-follow { display: block; }
+.loc-fab[data-loc-mode="heading"] .li-heading { display: block; }
 .loc-fab:hover { background: #fff; }
 .loc-fab:active { transform: scale(.95); }
-.loc-fab.on {
+.loc-fab[data-loc-mode="follow"] {
   background: #2B7FFF; color: #fff;
   box-shadow: 0 2px 12px rgba(43, 127, 255, .42);
 }
-.loc-fab.on::after {
-  content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid rgba(43, 127, 255, .38);
-  animation: locRing 2.4s ease-out infinite; pointer-events: none;
+.loc-fab[data-loc-mode="heading"] {
+  background: linear-gradient(180deg, #3B8CFF 0%, #1D64F2 100%); color: #fff;
+  box-shadow: 0 2px 14px rgba(29, 100, 242, .52);
 }
+.loc-fab[data-loc-mode="follow"]::after, .loc-fab[data-loc-mode="heading"]::after {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid rgba(43, 127, 255, .38);
+  pointer-events: none;
+}
+.loc-fab[data-loc-mode="follow"]::after { animation: locRing 2.4s ease-out infinite; }
+.loc-fab[data-loc-mode="heading"]::after { inset: -4px; border-color: rgba(29, 100, 242, .46); }
+.loc-fab[data-loc-mode="heading"] .li-heading { filter: drop-shadow(0 1px 1px rgba(0, 24, 80, .28)); }
 @keyframes locRing { 0% { transform: scale(.85); opacity: .8; } 75% { transform: scale(1.28); opacity: 0; } 100% { transform: scale(1.28); opacity: 0; } }
 body.sheet-full .loc-fab, body.assist-open .loc-fab { opacity: 0; pointer-events: none; transform: scale(.88); }
 
@@ -1093,7 +1104,7 @@ button.pm-row:hover { background: var(--surface-3); }
 @media (prefers-reduced-motion: reduce) {
   .board[data-stage="green"] .diag-walk, .board[data-stage="live"][data-phase="green"] .diag-walk, .board[data-stage="demo"][data-phase="green"] .diag-walk,
   .board[data-stage="blink"] .diag-walk { animation: none; transform: translateX(26px); }
-  .sb-soon, .sb-dot, .spinner, .me-pulse, .loc-fab.on::after { animation: none; }
+  .sb-soon, .sb-dot, .spinner, .me-pulse, .loc-fab[data-loc-mode="follow"]::after, .loc-fab[data-loc-mode="heading"]::after { animation: none; }
   .sheet, .toast, .assist, .info-pop, .search-drop, .pm-card, .lm-card, .loc-fab, .map-chrome { transition: none; animation: none; }
   .msg.loading { animation: none; }
   #paneInfo, #paneMeasure, #paneComments, #paneNear, #paneNation, #sheetHome, #sheetSaved, #sheetDetail, #sheetMy,

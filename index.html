@@ -168,9 +168,11 @@
   </div>
 </div>
 
-<!-- 바텀 시트 바로 위 우측 원형 내 위치 버튼 (실시간 위치 추적) -->
-<button type="button" id="locBtn" class="loc-fab" aria-label="내 위치 · 실시간 위치 추적 시작" aria-pressed="false" title="내 위치 · 탭하면 실시간 위치 추적 시작">
-  <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="5.4"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2.8v3.1M12 18.1v3.1M2.8 12h3.1M18.1 12h3.1"/></svg>
+<!-- 바텀 시트 바로 위 우측 원형 내 위치 버튼 (3단계: 내 위치 → 진행 방향 → 북쪽 위) -->
+<button type="button" id="locBtn" class="loc-fab" data-loc-mode="off" aria-label="내 위치 · 탭하면 내 위치로 이동" aria-pressed="false" title="내 위치 · 탭하면 내 위치로 이동">
+  <svg class="li li-off" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="5.4"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2.8v3.1M12 18.1v3.1M2.8 12h3.1M18.1 12h3.1"/></svg>
+  <svg class="li li-follow" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="5.2"/><circle cx="12" cy="12" r="1.9" fill="currentColor" stroke="none"/><path d="M12 2.8v3.1M12 18.1v3.1M2.8 12h3.1M18.1 12h3.1"/></svg>
+  <svg class="li li-heading" viewBox="0 0 24 24" width="22" height="22" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 11.2 20.9 3.1c.6-.3 1.2.3.9.9l-8.1 17.7c-.3.7-1.3.7-1.6 0l-2.5-6.9-6.4-2.4c-.7-.3-.7-1.2 0-1.2Z"/></svg>
 </button>
 
 <!-- ─────────── AI 도우미 패널 (무료 로컬 스마트 어시스턴트) ─────────── -->

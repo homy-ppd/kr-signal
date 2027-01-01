@@ -163,6 +163,12 @@
   var lastDragEndAt = 0, lastMarkerClickAt = 0;
   var lastPos = null, lastPosAcc = null, meMarker = null, meOverlay = null, meCircle = null, meEl = null;
   var watchId = null, tracking = false, followMode = false, geoBusy = false, geoWarnTimer = 0, geoWarned = false;
+  /* 3단계 내 위치 버튼: off(중립) → follow(내 위치 · 북쪽 위) → heading(가는 방향 회전) */
+  var locMode = 'off';
+  var compassState = 'unknown';        // unknown | granted | denied | unavailable
+  var compassEventsOn = false, compassLastAt = 0;
+  var headingRaw = null, headingTarget = null, headingDeg = null, headingSource = null;
+  var headingRaf = 0, headingFallbackShown = false, headingNoEventTimer = 0;
   var hudItemId = null, hudLastStage = '', hudLastState = '';
   var liveBannerHidden = false;
   var toastTimer = 0;
@@ -1342,7 +1348,8 @@
     if (document.body.classList.contains('rot-on') !== on) document.body.classList.toggle('rot-on', on);
     var btn = $('rotBtn');
     if (btn) {
-      btn.style.setProperty('--needle', (-rotDeg).toFixed(2) + 'deg');
+      // 지도가 rotDeg(시계 방향 +)만큼 돌면 화면에서 진짜 북쪽도 그만큼 돌아간다 → 바늘도 같은 각도
+      btn.style.setProperty('--needle', rotDeg.toFixed(2) + 'deg');
       if (btn.classList.contains('rot-on') !== on) {
         btn.classList.toggle('rot-on', on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1433,13 +1440,19 @@
       twistState.a = ang;
       var dmx = mx - twistState.mx, dmy = my - twistState.my;
       twistState.mx = mx; twistState.my = my;
-      if (da) { cancelRotAnim(); requestRot(rotWant + da * 180 / Math.PI); }
+      if (da) {
+        if (locMode !== 'off') dropLocToOff(false);   // 사용자가 두 손가락으로 비틀면 진행 방향 고정 해제(각도는 유지)
+        cancelRotAnim(); requestRot(rotWant + da * 180 / Math.PI);
+      }
       if ((dmx || dmy) && (isRotated() || rotPendingApply)) queuePan(dmx, dmy);
     } else if (e.touches.length === 1 && touchPan && isRotated()) {
       var t = e.touches[0];
       var dx = t.clientX - touchPan.lastX, dy = t.clientY - touchPan.lastY;
       touchPan.lastX = t.clientX; touchPan.lastY = t.clientY;
-      if (Math.hypot(t.clientX - touchPan.sx, t.clientY - touchPan.sy) > 6) touchPan.moved = true;
+      if (!touchPan.moved && Math.hypot(t.clientX - touchPan.sx, t.clientY - touchPan.sy) > 6) {
+        touchPan.moved = true;
+        if (locMode !== 'off') dropLocToOff(true);
+      }
       if (dx || dy) queuePan(dx, dy);
     }
   }
@@ -1487,6 +1500,7 @@
       var mdx = e.clientX - mouseDrag.lx, mdy = e.clientY - mouseDrag.ly;
       mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
       var da = mdx * 0.5 + mdy * 0.12;
+      if (da && locMode !== 'off') dropLocToOff(false);
       cancelRotAnim();
       requestRot(rotWant + da);
       e.preventDefault();
@@ -1496,6 +1510,7 @@
         mouseDrag.moved = true;
         document.body.classList.add('rot-dragging');
         setRotating(true);
+        if (locMode !== 'off') dropLocToOff(true);
       }
       queuePan(e.clientX - mouseDrag.lx, e.clientY - mouseDrag.ly);
       mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
@@ -1564,12 +1579,7 @@
         kakao.maps.event.addListener(map, 'idle', function () { scheduleViewport(90); });
         kakao.maps.event.addListener(map, 'dragstart', function () {
           focusCode = null;
-          if (tracking && followMode) {
-            followMode = false;
-            syncLocUI();
-            updateLocationStatus();
-            toast('지도 따라가기를 해제했어요 · 위치 추적은 계속돼요');
-          }
+          if (locMode !== 'off') dropLocToOff(true);
         });
         kakao.maps.event.addListener(map, 'click', function () {
           if (Date.now() - lastMarkerClickAt < 350) return;
@@ -1638,6 +1648,7 @@
       tabs[i].classList.toggle('on', on);
       if (on) tabs[i].setAttribute('aria-current', 'page'); else tabs[i].removeAttribute('aria-current');
     }
+    syncHeadingActivity();
   }
   /* 현재 보이는 화면(시트 모드·상세 탭·즐겨찾기 출처)에서 하단 5탭 활성 표시를 결정한다 */
   function syncBottomTab() {
@@ -1712,6 +1723,7 @@
     if (sheetMode === 'home') {
       if (homeSeg === 'near') updateNearbyList(); else updateNationPane();
     }
+    syncHeadingActivity();
   }
   function openHomeSheet(snap, keepSelection) {
     if (!sheetEl) return;
@@ -4911,6 +4923,7 @@
       lat: c.latitude, lon: c.longitude,
       acc: (c.accuracy != null && isFinite(c.accuracy)) ? Number(c.accuracy) : null,
       heading: (c.heading != null && isFinite(c.heading)) ? Number(c.heading) : null,
+      speed: (c.speed != null && isFinite(c.speed)) ? Number(c.speed) : null,
       at: Date.now()
     };
     lastPosAcc = lastPos.acc;
@@ -4942,13 +4955,7 @@
       if (meOverlay) meOverlay.setPosition(ll);
       if (meEl) {
         meEl.classList.toggle('not-tracking', !(tracking && watchId != null));
-        var hd = lastPos.heading;
-        if (hd != null && isFinite(hd)) {
-          meEl.classList.add('has-heading');
-          meEl.style.setProperty('--heading', hd + 'deg');
-        } else {
-          meEl.classList.remove('has-heading');
-        }
+        updateMeHeading();
       }
       var acc = lastPos.acc;
       if (kakao.maps.Circle && acc && acc > 0) {
@@ -4972,13 +4979,31 @@
   function syncLocUI() {
     var b = $('locBtn');
     if (!b) return;
-    b.classList.toggle('on', tracking || watchId != null);
-    b.setAttribute('aria-pressed', (tracking || watchId != null) ? 'true' : 'false');
-    var lbl = (tracking || watchId != null)
-      ? (followMode ? '실시간 위치 추적 중 · 지도 따라가기 · 탭하면 추적 중지' : '실시간 위치 추적 중 · 지도 고정 · 탭하면 추적 중지')
-      : '내 위치 · 탭하면 실시간 위치 추적 시작';
-    b.setAttribute('aria-label', lbl);
+    b.setAttribute('data-loc-mode', locMode);
+    b.classList.toggle('on', locMode !== 'off');
+    b.setAttribute('aria-pressed', locMode !== 'off' ? 'true' : 'false');
+    var lbl = locMode === 'heading'
+      ? '진행 방향 추적 중 · 가는 방향으로 회전 · 탭하면 북쪽 위로'
+      : locMode === 'follow'
+        ? '내 위치 추적 중 · 북쪽 위 · 탭하면 진행 방향으로 회전'
+        : (tracking || watchId != null)
+          ? '내 위치 표시 중(지도 고정) · 탭하면 내 위치로 이동'
+          : '내 위치 · 탭하면 내 위치로 이동';
+    if (b.getAttribute('aria-label') !== lbl) b.setAttribute('aria-label', lbl);
     b.title = lbl;
+  }
+  /* 내 파란 점의 방향 콘: 진행 방향 모드에서는 화면 위(기기가 보는 방향)를 가리킨다 */
+  function updateMeHeading() {
+    if (!meEl) return;
+    var hd = null;
+    if (locMode === 'heading' && headingDeg != null) hd = headingDeg;
+    else if (lastPos && lastPos.heading != null && isFinite(lastPos.heading)) hd = lastPos.heading;
+    if (hd != null) {
+      meEl.classList.add('has-heading');
+      meEl.style.setProperty('--heading', (Number(hd) || 0).toFixed(1) + 'deg');
+    } else {
+      meEl.classList.remove('has-heading');
+    }
   }
   function updateLocationStatus() {
     syncLocUI();
@@ -5076,7 +5101,7 @@
     if (geoWarnTimer) { clearTimeout(geoWarnTimer); geoWarnTimer = 0; }
     geoWarned = false;
   }
-  function startTracking() {
+  function startTracking(mode) {
     if (tracking && watchId != null) return;
     if (window.isSecureContext === false) { toast(geoErrMessage({ code: -1 })); return; }
     if (!navigator.geolocation || !navigator.geolocation.watchPosition) {
@@ -5087,8 +5112,15 @@
     geoBusy = true;
     tracking = true;
     followMode = true;
+    locMode = (mode === 'heading') ? 'heading' : 'follow';
     geoWarned = false;
     syncLocUI();
+    if (locMode === 'follow' && isRotated()) {
+      animateRot(0, 300);
+      setTimeout(function () {
+        if (locMode === 'follow' && lastPos && mapReady) centerMapOnPoint(lastPos.lat, lastPos.lon, null);
+      }, 340);
+    }
     updateNearbyList();
     var firstFix = true;
     geoWarnTimer = setTimeout(function () {
@@ -5103,6 +5135,7 @@
         if (!tracking) return;
         setLastPosFromCoords(p.coords);
         updateMeMarker();
+        if (locMode === 'heading') maybeFeedGpsHeading(p.coords);
         if (firstFix) {
           firstFix = false;
           geoFailCount = 0;
@@ -5123,7 +5156,8 @@
         if (code === 1) {
           geoBusy = false;
           cleanupWatch();
-          tracking = false; followMode = false;
+          tracking = false; followMode = false; locMode = 'off';
+          clearHeadingLock();
           removeMeMarker();
           updateLocationStatus();
           toast('위치 권한이 거부됐어요. 브라우저 설정에서 위치 권한을 허용해 주세요.');
@@ -5154,7 +5188,8 @@
         if (sheetMode === 'home') { setHomeSeg('near'); if (sheetSnap === 'min') applySheetSnap('mid'); }
       }
     } catch (e) {
-      geoBusy = false; tracking = false; followMode = false;
+      geoBusy = false; tracking = false; followMode = false; locMode = 'off';
+      clearHeadingLock();
       cleanupWatch();
       updateLocationStatus();
       toast('위치 추적을 시작하지 못했어요.');
@@ -5163,15 +5198,226 @@
   function stopTracking(showToast) {
     var was = tracking || watchId != null;
     cleanupWatch();
-    tracking = false; followMode = false; geoBusy = false;
+    tracking = false; followMode = false; locMode = 'off'; geoBusy = false;
+    clearHeadingLock();
     removeMeMarker();
     updateLocationStatus();
     if (showToast !== false && was) toast('위치 추적을 멈췄어요');
   }
-  function goToMyLocation() {
-    if (tracking || watchId != null) { stopTracking(true); return; }
-    startTracking();
+
+  /* ─────────── 3단계 내 위치 모드: off → follow(북쪽 위) → heading(진행 방향 회전) ─────────── */
+  var HEADING_DEADBAND = 1.5;       // 이보다 작은 나침반 흔들림은 무시 (지도 떨림 방지)
+  var HEADING_SMOOTH = 0.32;        // 원형 최단각 저역 통과 계수
+  var HEADING_GPS_MIN_SPEED = 0.8;  // m/s — 이보다 느리면 GPS heading 값을 믿지 않는다
+  function compassSupported() { return typeof window.DeviceOrientationEvent !== 'undefined'; }
+  function compassNeedsPermission() {
+    return compassSupported() && typeof window.DeviceOrientationEvent.requestPermission === 'function';
   }
+  /* 진행 방향 회전은 지도를 보고 있는 '지도' 탭 + '내 주변'일 때만 작동 (MY · 전국 현황 · 백그라운드에서는 쉼) */
+  function headingIsActive() {
+    return locMode === 'heading' && !document.hidden && activeBottomTab === 'map' && homeSeg !== 'nation';
+  }
+  function clearHeadingNoEventTimer() {
+    if (headingNoEventTimer) { clearTimeout(headingNoEventTimer); headingNoEventTimer = 0; }
+  }
+  function clearHeadingLock() {
+    clearHeadingNoEventTimer();
+    stopCompassListening();
+    if (headingRaf) { try { cancelAnimationFrame(headingRaf); } catch (e) {} headingRaf = 0; }
+    headingRaw = null; headingTarget = null; headingDeg = null; headingSource = null;
+    headingFallbackShown = false;
+  }
+  function startCompassListening() {
+    if (compassEventsOn) return;
+    compassEventsOn = true;
+    window.addEventListener('deviceorientationabsolute', onDeviceOrientation, true);
+    window.addEventListener('deviceorientation', onDeviceOrientation, true);
+  }
+  function stopCompassListening() {
+    if (!compassEventsOn) return;
+    compassEventsOn = false;
+    window.removeEventListener('deviceorientationabsolute', onDeviceOrientation, true);
+    window.removeEventListener('deviceorientation', onDeviceOrientation, true);
+  }
+  function onDeviceOrientation(e) {
+    if (locMode !== 'heading' || !headingIsActive()) return;
+    var h = null;
+    if (typeof e.webkitCompassHeading === 'number' && isFinite(e.webkitCompassHeading)) {
+      // iOS: webkitCompassHeading 은 0=북, 90=동 (시계 방향) · accuracy -1 은 보정 불가
+      if (e.webkitCompassAccuracy == null || e.webkitCompassAccuracy >= 0) h = e.webkitCompassHeading;
+    } else if (e.alpha != null && isFinite(e.alpha) && (e.absolute === true || e.type === 'deviceorientationabsolute')) {
+      // Android 절대 방향: alpha 는 북쪽 기준 반시계 방향 → heading = 360 - alpha
+      h = 360 - Number(e.alpha);
+    }
+    if (h == null || !isFinite(h)) return;
+    compassLastAt = Date.now();
+    if (compassState !== 'granted') compassState = 'granted';
+    clearHeadingNoEventTimer();
+    feedHeading(h, 'compass');
+  }
+  function showHeadingFallbackToast() {
+    if (headingFallbackShown || locMode !== 'heading') return;
+    headingFallbackShown = true;
+    toast('나침반 권한이 꺼져 있어요. 걸어 이동하면 진행 방향으로 자동 맞춰 드려요');
+  }
+  function feedHeading(raw, source) {
+    if (raw == null || !isFinite(raw)) return;
+    raw = ((Number(raw) % 360) + 360) % 360;
+    headingRaw = raw;
+    headingSource = source || 'compass';
+    if (locMode !== 'heading') return;
+    if (headingDeg == null) {
+      // 첫 값: 지금 지도 회전각에서 출발해 짧은 최단각으로 부드럽게 맞춘다
+      headingDeg = normDeg(-rotDeg);
+      headingTarget = raw;
+      if (Math.abs(normDeg(headingTarget - headingDeg)) < HEADING_DEADBAND) headingDeg = headingTarget;
+      scheduleHeadingFrame();
+      return;
+    }
+    if (Math.abs(normDeg(raw - headingDeg)) < HEADING_DEADBAND) return;   // 미세 흔들림 무시
+    headingTarget = raw;
+    scheduleHeadingFrame();
+  }
+  function maybeFeedGpsHeading(c) {
+    if (locMode !== 'heading' || !c) return;
+    var hd = (c.heading != null && isFinite(c.heading)) ? Number(c.heading) : null;
+    var sp = (c.speed != null && isFinite(c.speed)) ? Number(c.speed) : null;
+    if (hd == null || sp == null || sp < HEADING_GPS_MIN_SPEED) return;
+    if (compassLastAt && Date.now() - compassLastAt < 2500) return;   // 살아 있는 나침반 우선
+    clearHeadingNoEventTimer();
+    feedHeading(hd, 'gps');
+  }
+  function scheduleHeadingFrame() {
+    if (headingRaf) return;
+    if (!headingIsActive()) return;
+    headingRaf = requestAnimationFrame(headingFrame);
+  }
+  function headingFrame() {
+    headingRaf = 0;
+    if (!headingIsActive() || headingTarget == null) return;
+    if (headingDeg == null) headingDeg = headingTarget;
+    var d = normDeg(headingTarget - headingDeg);
+    if (Math.abs(d) > 0.05) {
+      headingDeg = normDeg(headingDeg + d * HEADING_SMOOTH);
+      if (Math.abs(normDeg(headingTarget - headingDeg)) < 0.15) headingDeg = headingTarget;
+    } else {
+      headingDeg = headingTarget;
+    }
+    applyHeadingRotation();
+    if (headingDeg !== headingTarget) scheduleHeadingFrame();
+  }
+  function applyHeadingRotation() {
+    if (locMode !== 'heading' || headingDeg == null) return;
+    applyRot(-headingDeg);
+    if (lastPos && mapReady) centerMapOnPoint(lastPos.lat, lastPos.lon, null);
+    updateMeHeading();
+  }
+  function syncHeadingActivity() {
+    if (headingIsActive()) {
+      if (compassState === 'granted') startCompassListening();
+      if (headingTarget != null && headingDeg != null) scheduleHeadingFrame();
+    } else {
+      stopCompassListening();
+      if (headingRaf) { try { cancelAnimationFrame(headingRaf); } catch (e) {} headingRaf = 0; }
+    }
+  }
+  function armCompass() {
+    if (locMode !== 'heading') return;
+    compassState = 'granted';
+    syncHeadingActivity();
+    clearHeadingNoEventTimer();
+    headingNoEventTimer = setTimeout(function () {
+      headingNoEventTimer = 0;
+      if (locMode !== 'heading') return;
+      var fresh = compassLastAt && (Date.now() - compassLastAt < 3000);
+      if (!fresh && headingSource !== 'gps') showHeadingFallbackToast();
+    }, 1400);
+  }
+  function enterFollowMode(showToastMsg) {
+    clearHeadingLock();
+    locMode = 'follow'; followMode = true;
+    if (!tracking && watchId == null) {
+      startTracking('follow');
+    } else {
+      if (lastPos && mapReady) centerMapOnPoint(lastPos.lat, lastPos.lon, null);
+      if (isRotated()) {
+        animateRot(0, 300);
+        setTimeout(function () {
+          if (locMode === 'follow' && lastPos && mapReady) centerMapOnPoint(lastPos.lat, lastPos.lon, null);
+        }, 340);
+      }
+      syncLocUI();
+      updateMeMarker();
+    }
+    if (showToastMsg) toast('내 위치로 이동했어요');
+  }
+  function enterHeadingMode() {
+    // iOS 13+ Safari: requestPermission 은 사용자 클릭과 같은 태스크에서 동기 호출해야 한 번에 뜬다
+    var permPromise = null;
+    if (compassNeedsPermission()) {
+      try { permPromise = window.DeviceOrientationEvent.requestPermission(); }
+      catch (e) { compassState = 'unavailable'; }
+    } else if (!compassSupported()) {
+      compassState = 'unavailable';
+    } else {
+      compassState = 'granted';
+    }
+    if (!tracking && watchId == null) startTracking('heading');
+    locMode = 'heading'; followMode = true;
+    headingRaw = null; headingTarget = null; headingDeg = null; headingSource = null; headingFallbackShown = false;
+    if (lastPos) {
+      var sp = (lastPos.speed != null && isFinite(lastPos.speed)) ? lastPos.speed : null;
+      if (lastPos.heading != null && isFinite(lastPos.heading) && sp != null && sp >= HEADING_GPS_MIN_SPEED) {
+        feedHeading(lastPos.heading, 'gps');
+      }
+      if (mapReady) centerMapOnPoint(lastPos.lat, lastPos.lon, null);
+    }
+    syncLocUI();
+    updateMeMarker();
+    syncHeadingActivity();
+    toast('가는 방향으로 지도를 맞춰요');
+    if (permPromise && typeof permPromise.then === 'function') {
+      permPromise.then(function (res) {
+        if (locMode !== 'heading') return;
+        if (res === 'granted') armCompass();
+        else { compassState = 'denied'; showHeadingFallbackToast(); syncHeadingActivity(); }
+      }, function () {
+        if (locMode !== 'heading') return;
+        compassState = 'denied'; showHeadingFallbackToast(); syncHeadingActivity();
+      });
+    } else if (compassState === 'granted') {
+      armCompass();
+    } else if (compassState !== 'unknown') {
+      showHeadingFallbackToast();
+    }
+  }
+  function exitHeadingToFollow() {
+    clearHeadingLock();
+    locMode = 'follow'; followMode = true;
+    updateMeMarker();
+    animateRot(0, 320);
+    setTimeout(function () {
+      if (locMode === 'follow' && tracking && lastPos && mapReady) centerMapOnPoint(lastPos.lat, lastPos.lon, null);
+    }, 350);
+    syncLocUI();
+    toast('북쪽 위로 맞췄어요');
+  }
+  /* 사용자가 지도를 직접 끌거나 돌리면: 추적은 유지하되 위치 고정·진행 방향 회전만 해제하고, 지금 보이는 위치·각도는 그대로 둔다 */
+  function dropLocToOff(showToastMsg) {
+    if (locMode === 'off') return;
+    clearHeadingLock();
+    locMode = 'off'; followMode = false;
+    syncLocUI();
+    updateLocationStatus();
+    updateMeMarker();
+    if (showToastMsg) toast('지도 따라가기를 해제했어요 · 위치 추적은 계속돼요');
+  }
+  function onLocBtnClick() {
+    if (locMode === 'off') enterFollowMode(true);
+    else if (locMode === 'follow') enterHeadingMode();
+    else exitHeadingToFollow();
+  }
+  document.addEventListener('visibilitychange', function () { syncHeadingActivity(); });
   function findNearest() {
     var frame = function (pos) {
       if (!map || !mapReady) return;
@@ -6027,8 +6273,8 @@
     // 지도 조작
     $('zoomIn').addEventListener('click', function () { if (!map) return; focusCode = null; map.setLevel(Math.max(1, map.getLevel() - 1)); syncRegionChipUI(); updateLiveBanner(); scheduleViewport(140); });
     $('zoomOut').addEventListener('click', function () { if (!map) return; focusCode = null; map.setLevel(Math.min(14, map.getLevel() + 1)); syncRegionChipUI(); updateLiveBanner(); scheduleViewport(140); });
-    $('rotLeft').addEventListener('click', function () { animateRot(rotDeg - 30, 260); });
-    $('rotRight').addEventListener('click', function () { animateRot(rotDeg + 30, 260); });
+    $('rotLeft').addEventListener('click', function () { if (locMode !== 'off') dropLocToOff(false); animateRot(rotDeg - 30, 260); });
+    $('rotRight').addEventListener('click', function () { if (locMode !== 'off') dropLocToOff(false); animateRot(rotDeg + 30, 260); });
     var rotBtn = $('rotBtn'), cmpDrag = null;
     rotBtn.addEventListener('pointerdown', function (e) {
       if (e.pointerType === 'touch' || e.button !== 0) return;
@@ -6041,6 +6287,7 @@
       if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
       if (!cmpDrag.moved && Math.hypot(e.clientX - cmpDrag.sx, e.clientY - cmpDrag.sy) < 5) return;
       cmpDrag.moved = true;
+      if (locMode !== 'off') dropLocToOff(false);
       var a = Math.atan2(e.clientY - cmpDrag.cy, e.clientX - cmpDrag.cx);
       var da = normDeg((a - cmpDrag.a) * 180 / Math.PI);
       cmpDrag.a = a;
@@ -6058,7 +6305,18 @@
     rotBtn.addEventListener('pointercancel', cmpEnd);
     rotBtn.addEventListener('click', function () {
       if (Date.now() - lastDragEndAt < 350) return;
-      if (!isRotated()) { toast('이미 정북 방향이에요'); return; }
+      var wasHeading = locMode === 'heading';
+      if (wasHeading) {
+        // 나침반(정북 복귀)을 누르면 진행 방향 고정을 풀고 북쪽 위로 돌아간다
+        clearHeadingLock();
+        locMode = 'follow'; followMode = true;
+        updateMeMarker();
+        syncLocUI();
+        setTimeout(function () {
+          if (locMode === 'follow' && tracking && lastPos && mapReady) centerMapOnPoint(lastPos.lat, lastPos.lon, null);
+        }, 350);
+      }
+      if (!isRotated()) { toast(wasHeading ? '정북 방향으로 맞췄어요' : '이미 정북 방향이에요'); return; }
       animateRot(0, 320);
       toast('정북 방향으로 맞췄어요');
     });
@@ -6087,7 +6345,7 @@
     $('infoPop').addEventListener('click', function (e) { e.stopPropagation(); });
 
     // 원형 버튼 · 도우미
-    $('locBtn').addEventListener('click', goToMyLocation);
+    $('locBtn').addEventListener('click', onLocBtnClick);
     $('btnNear').addEventListener('click', findNearest);
     $('assistBtn').addEventListener('click', function () { if (assistOpen) closeAssist(); else openAssist(); });
     $('assistClose').addEventListener('click', closeAssist);
@@ -6307,6 +6565,8 @@
         cfg: it && !it.locked ? getCfg(it) : null,
         wizard: { step: wz.step, skipped: wz.skipped, done: wz.done },
         tracking: tracking, followMode: followMode, watchActive: watchId != null, geoBusy: geoBusy,
+        locMode: locMode, locBtnMode: $('locBtn') ? $('locBtn').getAttribute('data-loc-mode') : null,
+        heading: { deg: headingDeg, target: headingTarget, raw: headingRaw, source: headingSource, compass: compassState, listening: compassEventsOn, active: headingIsActive(), raf: !!headingRaf },
         lastPos: lastPos, meMarker: !!meOverlay, meCircle: !!meCircle,
         hudVisible: !$('signalHud').hidden, hudItemId: hudItemId,
         liveBanner: !$('liveBanner').hidden, demoStale: !!(it && it.demo && it.apiStale),
