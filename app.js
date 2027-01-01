@@ -23,7 +23,7 @@
   var LOCK_DEMO_FRESH_MS = 9000;  // 데모 신호의 마지막 수신 시각(로드 시점 기준)
   var LS = {
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
-    act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_'
+    act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_', meta: 'kr_sigmeta'
   };
   var VIS = { live: '#03C75A', stale: '#F59E0B', measured: '#03C75A', example: '#8B95A1', nosig: '#C4CCD4', demo: '#4E5968' };
 
@@ -369,6 +369,24 @@
   function persistCfg(it, cfg) {
     it.cfg = cfg;
     writeJson(LS.cfg + it.id, cfg);
+    rememberSig(it);
+  }
+  /* 신호 제목·지역 기억(내 보정·내 댓글 목록에서 샤드 로드 전에도 이름을 보여 주기 위함) */
+  var _sigMeta = null;
+  function readSigMetaAll() {
+    if (_sigMeta) return _sigMeta;
+    var m = readJson(LS.meta, null);
+    _sigMeta = (m && typeof m === 'object') ? m : {};
+    return _sigMeta;
+  }
+  function sigMeta(id) { var m = readSigMetaAll(); return (id && m[id]) || {}; }
+  function rememberSig(it) {
+    if (!it || !it.id) return;
+    try {
+      var m = readSigMetaAll();
+      m[it.id] = { title: it.title || '', region: it.region || '' };
+      writeJson(LS.meta, m);
+    } catch (e) {}
   }
   function isApiStale(it, now) {
     if (!it.locked || it.demo) return false;   // 테스트 예시는 실제 API가 아니므로 '연동 지연'으로 바꾸지 않는다
@@ -1028,6 +1046,8 @@
   function activeScrollEl() {
     if (sheetMode === 'detail') return $('sheetBody');
     if (sheetMode === 'saved') return $('savedList');
+    if (sheetMode === 'my') return $('sheetMy');
+    if (sheetMode === 'myfix' || sheetMode === 'mycmt') return $('subBody');
     return homeSeg === 'near' ? $('paneNear') : $('paneNation');
   }
   function updateScrollFade() {
@@ -1597,22 +1617,67 @@
       if (on) tabs[i].setAttribute('aria-current', 'page'); else tabs[i].removeAttribute('aria-current');
     }
   }
+  /* 현재 보이는 화면(시트 모드·상세 탭·즐겨찾기 출처)에서 하단 5탭 활성 표시를 결정한다 */
+  function syncBottomTab() {
+    var t = 'map';
+    if (isMySheetMode(sheetMode)) t = 'my';
+    else if (sheetMode === 'saved') t = (savedOrigin === 'my') ? 'my' : 'saved';
+    else if (sheetMode === 'detail') {
+      if (sheetTab === 'measure') t = 'measure';
+      else if (sheetTab === 'comments') t = 'report';
+    }
+    setActiveTab(t);
+  }
+  /* 시트 모드가 바뀔 때 이전 화면의 모달·도우미·티켓이 다음 화면을 덮지 않도록 정리 */
+  function hideTransientForSheetSwitch() {
+    var pm = $('profileModal'), lm = $('loginModal'), nm = $('noticeModal');
+    if (pm && !pm.hidden) pm.hidden = true;
+    if (lm && !lm.hidden) lm.hidden = true;
+    if (nm && !nm.hidden) nm.hidden = true;
+    if (assistOpen) {
+      assistOpen = false;
+      if ($('assistPanel')) $('assistPanel').hidden = true;
+      var ab = $('assistBtn'); if (ab) ab.setAttribute('aria-expanded', 'false');
+      document.body.classList.remove('assist-open');
+    }
+    if ($('assistTicket')) $('assistTicket').hidden = true;
+    setInfoPop(false);
+    syncModalClass();
+  }
   function setSheetMode(mode) {
+    var prev = sheetMode;
     sheetMode = mode;
-    var home = $('sheetHome'), saved = $('sheetSaved'), detail = $('sheetDetail'), mine = $('sheetMy');
+    if (prev !== mode) { cmtEdit = null; cmtEditErr = ''; cmtDel = null; commentNotice = ''; }
+    var home = $('sheetHome'), saved = $('sheetSaved'), detail = $('sheetDetail'), mine = $('sheetMy'), sub = $('sheetSub');
     if (home) home.hidden = mode !== 'home';
     if (saved) saved.hidden = mode !== 'saved';
     if (detail) detail.hidden = mode !== 'detail';
     if (mine) mine.hidden = mode !== 'my';
+    if (sub) sub.hidden = !(mode === 'myfix' || mode === 'mycmt');
+    document.body.classList.toggle('my-open', isMySheetMode(mode));
+    hideTransientForSheetSwitch();
     if (mode === 'home') {
       if (homeSeg === 'near') updateNearbyList(); else updateNationPane();
     } else if (mode === 'saved') {
+      setText($('savedTitle'), savedOrigin === 'my' ? '즐겨찾기 목록' : '저장한 신호');
+      var backB = $('savedBack'); if (backB) backB.setAttribute('aria-label', savedOrigin === 'my' ? 'MY로 돌아가기' : '지도로 돌아가기');
       renderSavedPane();
     } else if (mode === 'my') {
       renderMyPane();
+    } else if (mode === 'myfix') {
+      setText($('subTitle'), '내 보정 목록');
+      setText($('subSub'), '내가 직접 맞춘 신호 시간이에요 · 눌러서 지도에서 보기');
+      renderMyFixes();
+    } else if (mode === 'mycmt') {
+      setText($('subTitle'), '내 댓글 목록');
+      setText($('subSub'), '내가 남긴 현장 제보예요 · 수정·삭제할 수 있어요');
+      renderMyComments();
     } else if (mode === 'detail') {
       updateAlertBtn();
     }
+    updateSignalHud();
+    updateLiveBanner();
+    syncBottomTab();
     updateScrollFade();
   }
   function setHomeSeg(seg) {
@@ -2274,9 +2339,157 @@
   }
   function commentKey(id) { return LS.cmt + id; }
   function readComments(id) { var a = readJson(commentKey(id), []); return Array.isArray(a) ? a : []; }
+  function visibleComment(c) {
+    return !!c && !c.hidden && c.moderation_status !== 'hidden_pending_review' && c.moderation_status !== 'removed';
+  }
+  /* 본인 댓글 판별: 로컬 미리보기(mine:true) 또는 로그인 사용자(author_id === auth.user.id) */
+  function isOwnComment(c) {
+    if (!c) return false;
+    if (c.mine === true) return true;
+    if (auth && auth.user && c.author_id) return c.author_id === auth.user.id;
+    return false;
+  }
+  function findComment(signalId, cid) {
+    var arr = readComments(signalId);
+    for (var i = 0; i < arr.length; i++) if (arr[i] && arr[i].id === cid) return { arr: arr, idx: i, c: arr[i] };
+    return null;
+  }
+  var COMMENT_SQL_NOTICE = '댓글 수정·삭제 SQL 적용 후 사용할 수 있어요';
+  var cmtEdit = null, cmtEditErr = '', cmtDel = null, commentNotice = '';
   function updateCommentCount(it) {
-    var c = it ? readComments(it.id).filter(function (x) { return !x.hidden; }).length : 0;
+    var c = it ? readComments(it.id).filter(function (x) { return visibleComment(x); }).length : 0;
     setText($('cmtCount'), c ? String(c) : '');
+  }
+  /* 댓글 수정·삭제 UI 상태 */
+  function rerenderComments() {
+    if (sheetMode === 'detail') renderComments();
+    if (sheetMode === 'mycmt') renderMyComments();
+    if (sheetMode === 'myfix') renderMyFixes();
+    if ($('sheetMy')) renderMyPane();
+  }
+  function beginCommentEdit(sid, cid) { cmtEdit = { sig: sid, id: cid }; cmtEditErr = ''; cmtDel = null; commentNotice = ''; rerenderComments(); }
+  function cancelCommentEdit() { cmtEdit = null; cmtEditErr = ''; rerenderComments(); }
+  function askDeleteComment(sid, cid) { cmtDel = { sig: sid, id: cid }; cmtEdit = null; cmtEditErr = ''; commentNotice = ''; rerenderComments(); }
+  function cancelDeleteComment() { cmtDel = null; rerenderComments(); }
+  function commentErrIsPermission(res) {
+    var e = (res && res.error) || res || {};
+    var code = String(e.code || '');
+    var status = Number(e.status || (res && res.status) || 0);
+    var msg = String(e.message || e.msg || '');
+    if (code === '42501' || status === 403 || status === 401) return true;
+    return /permission denied|row-level security|not authorized|insufficient privilege|invalid claim/i.test(msg);
+  }
+  /* 클라우드 signal_comments 행(comment_id 있음) 수정·삭제. SQL 미적용 시 42501/403 → 정직한 안내 */
+  function cloudWriteComment(kind, c, text) {
+    if (!sb) return Promise.resolve({ ok: false, needSql: true });
+    try {
+      var q = kind === 'delete'
+        ? sb.from('signal_comments').delete().eq('comment_id', c.comment_id)
+        : sb.from('signal_comments').update({ body: text }).eq('comment_id', c.comment_id);
+      if (auth && auth.user && auth.user.id) q = q.eq('author_id', auth.user.id);
+      q = q.select('comment_id');
+      return Promise.resolve(q.then(function (res) {
+        if (res && res.error) {
+          if (commentErrIsPermission(res)) return { ok: false, needSql: true };
+          return { ok: false, msg: '댓글을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.' };
+        }
+        if (Array.isArray(res && res.data) && res.data.length === 0) {
+          return { ok: false, msg: '수정 권한이 없거나 이미 숨김 처리된 댓글이에요.' };
+        }
+        return { ok: true };
+      }, function (err) {
+        if (commentErrIsPermission(err)) return { ok: false, needSql: true };
+        return { ok: false, msg: '네트워크에 연결하지 못해 댓글을 처리하지 못했어요.' };
+      }));
+    } catch (e) { return Promise.resolve({ ok: false, needSql: true }); }
+  }
+  function saveCommentEdit(sid, cid, raw) {
+    var text = String(raw || '').trim();
+    var res = moderateText(text, { maxLen: 80 });
+    if (!res.ok) { cmtEditErr = res.reason; rerenderComments(); return; }
+    var f = findComment(sid, cid);
+    if (!f) { cmtEdit = null; cmtEditErr = ''; rerenderComments(); return; }
+    var c = f.c;
+    if (c.comment_id != null) {
+      cloudWriteComment('update', c, text).then(function (r) {
+        if (!r.ok) {
+          cmtEdit = null; cmtEditErr = '';
+          if (r.needSql) { commentNotice = COMMENT_SQL_NOTICE; toast(COMMENT_SQL_NOTICE); }
+          else toast(r.msg || '댓글을 수정하지 못했어요.');
+          rerenderComments(); return;
+        }
+        applyLocalCommentEdit(sid, cid, text);
+      });
+      return;
+    }
+    applyLocalCommentEdit(sid, cid, text);
+  }
+  function applyLocalCommentEdit(sid, cid, text) {
+    var arr = readComments(sid);
+    var c = arr.filter(function (x) { return x.id === cid; })[0];
+    if (!c) return;
+    c.text = text; c.editedAt = Date.now();
+    writeJson(commentKey(sid), arr);
+    cmtEdit = null; cmtEditErr = ''; commentNotice = '';
+    rerenderComments();
+    var it = itemById[sid]; if (it) updateCommentCount(it);
+    toast('댓글을 수정했어요');
+  }
+  function deleteComment(sid, cid) {
+    var f = findComment(sid, cid);
+    if (!f) { cmtDel = null; rerenderComments(); return; }
+    var c = f.c;
+    if (c.comment_id != null) {
+      cloudWriteComment('delete', c, '').then(function (r) {
+        if (!r.ok) {
+          cmtDel = null;
+          if (r.needSql) { commentNotice = COMMENT_SQL_NOTICE; toast(COMMENT_SQL_NOTICE); }
+          else toast(r.msg || '댓글을 삭제하지 못했어요.');
+          rerenderComments(); return;
+        }
+        applyLocalCommentDelete(sid, cid);
+      });
+      return;
+    }
+    applyLocalCommentDelete(sid, cid);
+  }
+  function applyLocalCommentDelete(sid, cid) {
+    var arr = readComments(sid).filter(function (x) { return x.id !== cid; });
+    writeJson(commentKey(sid), arr);
+    cmtDel = null; commentNotice = '';
+    rerenderComments();
+    var it = itemById[sid]; if (it) updateCommentCount(it);
+    toast('댓글을 삭제했어요');
+  }
+  function makeCommentEditBlock(sid, c) {
+    var form = ce('div', 'mc-edit');
+    var input = ce('input', 'mc-edit-input');
+    input.type = 'text'; input.maxLength = 80; input.value = c.text || '';
+    input.setAttribute('aria-label', '댓글 수정'); input.setAttribute('data-edit-input', '1');
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); saveCommentEdit(sid, c.id, input.value); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelCommentEdit(); }
+    });
+    var btns = ce('div', 'mc-edit-btns');
+    var save = ce('button', 'mc-btn primary', '저장'); save.type = 'button'; save.setAttribute('data-act', 'save');
+    save.addEventListener('click', function () { saveCommentEdit(sid, c.id, input.value); });
+    var cancel = ce('button', 'mc-btn', '취소'); cancel.type = 'button'; cancel.setAttribute('data-act', 'cancel');
+    cancel.addEventListener('click', cancelCommentEdit);
+    btns.appendChild(save); btns.appendChild(cancel);
+    form.appendChild(input); form.appendChild(btns);
+    if (cmtEditErr) form.appendChild(ce('p', 'mc-err', cmtEditErr));
+    setTimeout(function () { try { input.focus(); } catch (e) {} }, 20);
+    return form;
+  }
+  function makeCommentConfirmBlock(sid, c) {
+    var conf = ce('div', 'mc-confirm');
+    conf.appendChild(ce('span', 'mc-confirm-t', '정말 삭제할까요?'));
+    var delB = ce('button', 'mc-btn danger', '삭제'); delB.type = 'button'; delB.setAttribute('data-act', 'confirm-delete');
+    delB.addEventListener('click', function () { deleteComment(sid, c.id); });
+    var noB = ce('button', 'mc-btn', '취소'); noB.type = 'button'; noB.setAttribute('data-act', 'cancel-delete');
+    noB.addEventListener('click', cancelDeleteComment);
+    conf.appendChild(delB); conf.appendChild(noB);
+    return conf;
   }
   function renderComments() {
     var it = selectedId ? itemById[selectedId] : null;
@@ -2285,35 +2498,60 @@
     if (!it) return;
     var arr = readComments(it.id);
     updateCommentCount(it);
+    if (commentNotice) list.appendChild(ce('div', 'cmt-notice', commentNotice));
     if (!arr.length) {
       list.appendChild(ce('div', 'cmt-empty', '아직 제보가 없어요. 이 교차로의 첫 현장 제보를 남겨 보세요.'));
       return;
     }
     arr.slice().reverse().forEach(function (c) {
-      if (c.hidden) return;
+      if (!visibleComment(c)) return;
+      var mine = isOwnComment(c);
+      var editing = !!(cmtEdit && cmtEdit.sig === it.id && cmtEdit.id === c.id);
+      var deleting = !!(cmtDel && cmtDel.sig === it.id && cmtDel.id === c.id);
       var item = ce('div', 'cmt-item');
+      item.setAttribute('data-cid', c.id);
       var nick = String(c.nick || '이웃').slice(0, 12);
       var av = ce('span', 'cmt-av', nick.slice(0, 1));
       var main = ce('div', 'cmt-main');
       var top = ce('div', 'cmt-top');
       top.appendChild(ce('span', 'cmt-nick', nick));
-      top.appendChild(ce('span', 'cmt-when', fmtWhen(c.at || Date.now())));
+      top.appendChild(ce('span', 'cmt-when', fmtWhen(c.at || Date.now()) + (c.editedAt ? ' · 수정됨' : '')));
       main.appendChild(top);
-      main.appendChild(ce('div', 'cmt-text', String(c.text || '')));
-      var rep = ce('button', 'cmt-rep', c.rep ? '신고됨' : '신고');
-      rep.type = 'button';
-      rep.disabled = !!c.rep;
-      rep.setAttribute('aria-label', '이 제보 신고하기');
-      rep.addEventListener('click', function () {
-        var all = readComments(it.id);
-        var target = all.filter(function (x) { return x.id === c.id; })[0];
-        if (!target || target.rep) return;
-        target.rep = 1;
-        writeJson(commentKey(it.id), all);
-        toast('신고가 접수됐어요. 서로 다른 3명이 신고하면 자동으로 가려져요.');
-        renderComments();
-      });
-      item.appendChild(av); item.appendChild(main); item.appendChild(rep);
+      if (editing) {
+        main.appendChild(makeCommentEditBlock(it.id, c));
+      } else if (deleting) {
+        main.appendChild(makeCommentConfirmBlock(it.id, c));
+        main.appendChild(ce('div', 'cmt-text', String(c.text || '')));
+      } else {
+        main.appendChild(ce('div', 'cmt-text', String(c.text || '')));
+      }
+      item.appendChild(av); item.appendChild(main);
+      if (mine) {
+        if (!editing && !deleting) {
+          var acts = ce('div', 'cmt-acts');
+          var eb = ce('button', 'cmt-act', '수정'); eb.type = 'button'; eb.setAttribute('data-act', 'edit'); eb.setAttribute('aria-label', '내 댓글 수정');
+          eb.addEventListener('click', function () { beginCommentEdit(it.id, c.id); });
+          var db = ce('button', 'cmt-act danger', '삭제'); db.type = 'button'; db.setAttribute('data-act', 'delete'); db.setAttribute('aria-label', '내 댓글 삭제');
+          db.addEventListener('click', function () { askDeleteComment(it.id, c.id); });
+          acts.appendChild(eb); acts.appendChild(db);
+          main.appendChild(acts);
+        }
+      } else if (!editing && !deleting) {
+        var rep = ce('button', 'cmt-rep', c.rep ? '신고됨' : '신고');
+        rep.type = 'button';
+        rep.disabled = !!c.rep;
+        rep.setAttribute('aria-label', '이 제보 신고하기');
+        rep.addEventListener('click', function () {
+          var all = readComments(it.id);
+          var target = all.filter(function (x) { return x.id === c.id; })[0];
+          if (!target || target.rep) return;
+          target.rep = 1;
+          writeJson(commentKey(it.id), all);
+          toast('신고가 접수됐어요. 서로 다른 3명이 신고하면 자동으로 가려져요.');
+          renderComments();
+        });
+        item.appendChild(rep);
+      }
       list.appendChild(item);
     });
   }
@@ -2333,16 +2571,22 @@
     var now = Date.now();
     // 15초 도배 방지 (SQL의 15초 제한과 같은 규칙)
     var last = arr[arr.length - 1];
-    if (last && now - (last.at || 0) < 15000 && last.mine) {
+    if (last && now - (last.at || 0) < 15000 && isOwnComment(last)) {
       msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = '같은 교차로에는 15초에 한 번만 제보할 수 있어요.';
       return;
     }
-    arr.push({ id: 'm' + now + Math.floor(Math.random() * 1000), nick: currentNick() || '이웃', text: text, at: now, mine: true, rep: 0 });
+    arr.push({
+      id: 'm' + now + Math.floor(Math.random() * 1000), nick: currentNick() || '이웃', text: text, at: now,
+      mine: true, author_id: (auth && auth.user && auth.user.id) || '', rep: 0
+    });
     writeJson(commentKey(it.id), arr);
+    rememberSig(it);
     input.value = '';
     msg.hidden = false; msg.className = 'cmt-msg ok'; msg.textContent = '제보를 남겼어요. (클라이언트 1차 필터 통과 · AI 2차 필터 연동 준비됨)';
     updateCommentCount(it);
+    commentNotice = ''; cmtEdit = null; cmtDel = null;
     renderComments();
+    if ($('sheetMy')) renderMyPane();
     addActivity((it.title || '교차로') + '에 현장 제보: ' + text.slice(0, 28));
   }
 
@@ -2364,6 +2608,7 @@
     syncChipUI();
     updateNearbyList();
     if (sheetMode === 'saved') renderSavedPane();
+    if (sheetMode === 'my') renderMyPane();
     if (homeSeg === 'nation' && sheetMode === 'home') updateNationPane();
     if (!$('profileModal').hidden) renderProfile();
   }
@@ -2421,7 +2666,8 @@
     syncChipUI();
   }
   function syncModalClass() {
-    var any = !$('loginModal').hidden || !$('profileModal').hidden;
+    var nm = $('noticeModal');
+    var any = !$('loginModal').hidden || !$('profileModal').hidden || !!(nm && !nm.hidden);
     document.body.classList.toggle('modal-open', any);
   }
   function openProfile() {
@@ -2433,7 +2679,7 @@
   function closeProfile() {
     $('profileModal').hidden = true;
     syncModalClass();
-    if (activeBottomTab === 'my') setActiveTab(savedPrevTab || 'map');
+    if (activeBottomTab === 'my') syncBottomTab();
   }
   var BADGE_DEFS = [
     { id: 'first', name: '첫 발자국', desc: '첫 신호를 맞춤', ico: 'M5 12h3l2-5 4 10 2-5h3' },
@@ -2902,6 +3148,57 @@
     });
   }
   /* ─────────── MY 탭 대시보드 ─────────── */
+  var savedOrigin = 'saved';
+  function isMySheetMode(m) { return m === 'my' || m === 'myfix' || m === 'mycmt'; }
+  function collectMyFixes() {
+    var out = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf(LS.cfg) === 0) {
+          var c = readJson(k, null);
+          if (c && c.anchored) {
+            var id = k.slice(LS.cfg.length);
+            var it = itemById[id];
+            var m = sigMeta(id);
+            out.push({
+              id: id, cfg: c,
+              title: (it && it.title) || m.title || id,
+              region: (it && it.region) || m.region || '',
+              updatedAt: c.updatedAt || ''
+            });
+          }
+        }
+      }
+    } catch (e) {}
+    out.sort(function (a, b) { return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0); });
+    return out;
+  }
+  function collectMyComments() {
+    var out = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf(LS.cmt) === 0) {
+          var sid = k.slice(LS.cmt.length);
+          var arr = readJson(k, []);
+          if (Array.isArray(arr)) {
+            arr.forEach(function (c) { if (isOwnComment(c) && visibleComment(c)) out.push({ signalId: sid, c: c }); });
+          }
+        }
+      }
+    } catch (e) {}
+    out.sort(function (a, b) { return ((b.c && b.c.at) || 0) - ((a.c && a.c.at) || 0); });
+    return out;
+  }
+  function signalTitleOf(id) {
+    var it = itemById[id];
+    if (it && it.title) return it.title;
+    var m = sigMeta(id);
+    if (m.title) return m.title;
+    if (favs[id] && favs[id].title) return favs[id].title;
+    return '신호 ' + id;
+  }
   function renderMyPane() {
     if (!$('sheetMy')) return;
     var logged = !!(auth && auth.user);
@@ -2915,20 +3212,8 @@
       setText($('myNick'), '로그인하고 내 기록 모으기');
       setText($('mySub'), '보정·댓글·즐겨찾기를 계정에 저장해요');
     }
-    var st = collectStats();
-    var myCmt = 0, myFix = 0;
-    var myNickKey = currentNick();
-    Object.keys(localStorage).forEach(function (k) {
-      if (k.indexOf(LS.cfg) === 0) {
-        try { var c = JSON.parse(localStorage.getItem(k)); if (c && c.anchored) { if (!c.editorNick || c.editorNick === myNickKey) myFix++; } } catch (e) {}
-      }
-      if (k.indexOf(LS.cmt) === 0) {
-        try { var arr = JSON.parse(localStorage.getItem(k)); if (Array.isArray(arr)) arr.forEach(function (x) { if (x && (!x.nick || x.nick === myNickKey)) myCmt++; }); } catch (e) {}
-      }
-    });
-    if (!myFix) myFix = st.measured || 0;
-    setText($('myFixN'), String(myFix));
-    setText($('myCmtN'), String(myCmt));
+    setText($('myFixN'), String(collectMyFixes().length));
+    setText($('myCmtN'), String(collectMyComments().length));
     setText($('myFavN2'), String(Object.keys(favs).length));
     var wrap = $('myFavs');
     if (!wrap) return;
@@ -2958,6 +3243,145 @@
         wrap.appendChild(card);
       }
     });
+  }
+  /* ─────────── MY 하위 목록: 내 보정 목록 · 내 댓글 목록 ─────────── */
+  function renderMyFixes() {
+    var list = $('subBody');
+    if (!list) return;
+    clearNode(list);
+    var arr = collectMyFixes();
+    if (!arr.length) {
+      list.appendChild(ce('div', 'my-empty', '아직 보정한 신호가 없어요 · 지도에서 신호를 골라 ‘신호 맞추기’로 시간을 맞추면 여기에 모여요.'));
+      return;
+    }
+    arr.forEach(function (f) {
+      var card = ce('button', 'fix-item');
+      card.type = 'button'; card.setAttribute('data-fix', f.id);
+      var main = ce('span', 'fix-main');
+      main.appendChild(ce('span', 'fix-title', f.title));
+      var r = REGION_BY_CODE[f.region];
+      var parts = [f.cfg.fullCycle ? '풀 사이클' : '숫자 입력', '초록 ' + f.cfg.green + '초', '빨강 ' + f.cfg.red + '초'];
+      if (r) parts.push(regionCleanLabel(r));
+      if (f.updatedAt) { var d = new Date(f.updatedAt); if (!isNaN(d.getTime())) parts.push(fmtWhen(d.getTime())); }
+      main.appendChild(ce('span', 'fix-sub', parts.join(' · ')));
+      card.appendChild(main);
+      card.appendChild(ce('span', 'fix-go', '보기'));
+      card.addEventListener('click', function () { openSignalById(f.id); });
+      list.appendChild(card);
+    });
+  }
+  function renderMyComments() {
+    var list = $('subBody');
+    if (!list) return;
+    clearNode(list);
+    if (commentNotice) list.appendChild(ce('div', 'cmt-notice', commentNotice));
+    var arr = collectMyComments();
+    if (!arr.length) {
+      list.appendChild(ce('div', 'my-empty', '아직 남긴 댓글이 없어요 · 신호 상세의 댓글·제보 탭에서 첫 현장 제보를 남겨 보세요.'));
+      return;
+    }
+    arr.forEach(function (row) { list.appendChild(buildMyCommentCard(row.signalId, row.c)); });
+  }
+  function buildMyCommentCard(sid, c) {
+    var item = ce('div', 'mc-item');
+    item.setAttribute('data-sig', sid); item.setAttribute('data-cid', c.id);
+    var top = ce('div', 'mc-top');
+    var sigB = ce('button', 'mc-sig', signalTitleOf(sid)); sigB.type = 'button';
+    sigB.addEventListener('click', function () { openSignalById(sid, { comments: true }); });
+    top.appendChild(sigB);
+    top.appendChild(ce('span', 'mc-when', fmtWhen(c.at || Date.now()) + (c.editedAt ? ' · 수정됨' : '')));
+    item.appendChild(top);
+    var editing = !!(cmtEdit && cmtEdit.sig === sid && cmtEdit.id === c.id);
+    var deleting = !!(cmtDel && cmtDel.sig === sid && cmtDel.id === c.id);
+    if (editing) {
+      item.appendChild(makeCommentEditBlock(sid, c));
+    } else if (deleting) {
+      item.appendChild(makeCommentConfirmBlock(sid, c));
+      item.appendChild(ce('div', 'mc-text', c.text || ''));
+    } else {
+      var tx = ce('div', 'mc-text', c.text || '');
+      tx.addEventListener('click', function () { openSignalById(sid, { comments: true }); });
+      item.appendChild(tx);
+      var acts = ce('div', 'mc-acts');
+      var eb = ce('button', 'mc-act', '수정'); eb.type = 'button'; eb.setAttribute('data-act', 'edit');
+      eb.addEventListener('click', function () { beginCommentEdit(sid, c.id); });
+      var db = ce('button', 'mc-act danger', '삭제'); db.type = 'button'; db.setAttribute('data-act', 'delete');
+      db.addEventListener('click', function () { askDeleteComment(sid, c.id); });
+      var gb = ce('button', 'mc-act', '신호 보기'); gb.type = 'button'; gb.setAttribute('data-act', 'go');
+      gb.addEventListener('click', function () { openSignalById(sid, { comments: true }); });
+      acts.appendChild(eb); acts.appendChild(db); acts.appendChild(gb);
+      item.appendChild(acts);
+    }
+    return item;
+  }
+  function openSubView(kind) {
+    sheetOpen = true;
+    sheetEl.classList.add('open');
+    sheetEl.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('sheet-open');
+    setSheetMode(kind === 'mycmt' ? 'mycmt' : 'myfix');
+    applySheetSnap('mid');
+    var sb = $('subBody'); if (sb) sb.scrollTop = 0;
+  }
+  /* 목록에서 신호를 누르면 지도로 이동해 그 신호 상세를 연다 (샤드가 아직 없으면 불러온 뒤에는 선택) */
+  function openSignalById(id, opts) {
+    opts = opts || {};
+    var existing = itemById[id];
+    if (existing) {
+      selectItem(id, { pan: true, snap: opts.snap || 'mid' });
+      if (opts.comments) setTab('comments');
+      return;
+    }
+    var m = sigMeta(id);
+    var region = m.region || (favs[id] && favs[id].region) || '';
+    if (!region || !REGION_BY_CODE[region] || !map) { toast('신호 정보를 불러오지 못했어요.'); return; }
+    closeTransient('list');
+    focusCode = region;
+    var r = REGION_BY_CODE[region];
+    try {
+      map.setLevel(levelForBBox(r));
+      map.setCenter(new kakao.maps.LatLng(r.center[0], r.center[1]));
+    } catch (e) {}
+    scheduleViewport(80);
+    getShard(region).then(function () { scheduleViewport(60); }).catch(function () {});
+    var tries = 0;
+    (function waitItem() {
+      if (itemById[id]) {
+        selectItem(id, { pan: true, snap: opts.snap || 'mid' });
+        if (opts.comments) setTab('comments');
+        return;
+      }
+      if (tries++ < 30) setTimeout(waitItem, 120);
+      else toast('신호를 불러오지 못했어요.');
+    })();
+  }
+  function openSavedList(snap) {
+    sheetOpen = true;
+    sheetEl.classList.add('open');
+    sheetEl.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('sheet-open');
+    setSheetMode('saved');
+    applySheetSnap(snap || 'mid');
+  }
+  function openFavListFromMy() { savedOrigin = 'my'; openSavedList('mid'); }
+  function openAskFromMy() {
+    savedPrevTab = 'map';
+    if (sheetMode !== 'home') setSheetMode('home');
+    if (sheetOpen) applySheetSnap('min');
+    openAssist();
+    openTicketForm();
+    setActiveTab('report');
+  }
+  function openNotice() {
+    closeTransient('notice');
+    var m = $('noticeModal'); if (!m) return;
+    m.hidden = false;
+    syncModalClass();
+  }
+  function closeNotice() {
+    var m = $('noticeModal'); if (!m || m.hidden) return;
+    m.hidden = true;
+    syncModalClass();
   }
   /* ─────────── 실시간 차량신호 레이어 (Cloudflare Worker 프록시) ───────────
      · LIVE.base(meta[name=live-api-base]) 가 있을 때만 동작한다.
@@ -3289,7 +3713,7 @@
     var inPed = LIVE.enabled && ((!!(it && it.pedLive)) || (!!filt.pedlive && !(it && it.vehicleLive)));
     var inLive = LIVE.enabled && !inPed && ((!!(it && it.vehicleLive)) || (!!filt.live && viewMode === 'shards' && (desiredCodes.indexOf('31140') >= 0 || focusCode === '31140')));
     var inDemo = !LIVE.enabled && ((!!(it && it.demo)) || (!!filt.live && focusCode === '31140'));
-    var show = (inPed || inLive || inDemo) && !liveBannerHidden;
+    var show = (inPed || inLive || inDemo) && !liveBannerHidden && !(isMySheetMode(sheetMode) && !isDesktopPanel());
     b.hidden = !show;
     if (show) {
       if (inPed) {
@@ -3306,6 +3730,7 @@
   }
   function openLiveDemo() {
     if (!REGION_BY_CODE['31140'] || !map) return;
+    if (sheetMode !== 'home') { setSheetMode('home'); applySheetSnap('min'); }
     liveBannerHidden = false;
     if (LIVE.enabled) {
       if (filt.pedlive) { filt.pedlive = false; syncChipUI(); }
@@ -3659,6 +4084,8 @@
   function updateSignalHud() {
     var el = $('signalHud');
     if (!el) return;
+    // 모바일에서 MY 탭(내 보정·내 댓글 목록 포함)을 보는 동안에는 지도 위 HUD 를 숨긴다
+    if (isMySheetMode(sheetMode) && !isDesktopPanel()) { el.hidden = true; return; }
     // 실시간 신호(차량 · 보행)를 보고 있을 때는 HUD 도 그 신호를 보여 준다.
     var selLive = selectedId ? itemById[selectedId] : null;
     if (selLive && (selLive.vehicleLive || selLive.pedLive)) hudItemId = selectedId;
@@ -3959,7 +4386,7 @@
     $('assistBtn').setAttribute('aria-expanded', 'false');
     document.body.classList.remove('assist-open');
     $('assistTicket').hidden = true;
-    if (activeBottomTab === 'report' && !(selectedId && sheetMode === 'detail')) setActiveTab(savedPrevTab || 'map');
+    if (activeBottomTab === 'report' && !(selectedId && sheetMode === 'detail' && sheetTab === 'comments')) setActiveTab('map');
   }
   function nearestLoaded() {
     if (!lastPos) return null;
@@ -4617,7 +5044,7 @@
     var sbmt = $('lmSubmit');
     if (sbmt) sbmt.disabled = false;
     syncModalClass();
-    if (activeBottomTab === 'my') setActiveTab(savedPrevTab || 'map');
+    if (activeBottomTab === 'my') syncBottomTab();
   }
   function submitLogin(e) {
     if (e && e.preventDefault) e.preventDefault();
@@ -4703,6 +5130,7 @@
     if (except !== 'assist') closeAssist();
     if (except !== 'profile') closeProfile();
     if (except !== 'login') closeLoginModal();
+    if (except !== 'notice') closeNotice();
     if (except !== 'ticket' && except !== 'assist') { /* noop */ }
   }
   function setInfoPop(open) {
@@ -4809,6 +5237,8 @@
   function quickMeasure() {
     var it = selectedId ? itemById[selectedId] : null;
     if (it && (it.timer || it.locked)) {
+      // MY 탭 등 다른 시트 화면에서 눌렀다면 먼저 그 신호의 상세로 전환한다
+      if (sheetMode !== 'detail') selectItem(it.id, { pan: true, snap: it.locked ? 'mid' : 'full' });
       setTab('measure');
       if (it.locked) { openSheet('mid'); setActiveTab('measure'); }
       else openSheet('full');
@@ -4856,13 +5286,20 @@
             openSheet('full');
             setActiveTab('measure');
           } else if (tries++ < 40) setTimeout(waitPick, 100);
-          else { toast('측정할 신호를 찾지 못했어요'); setActiveTab('map'); }
+          else { toast('측정할 신호를 찾지 못했어요'); leaveSheetToMap(); }
         })();
         return;
       }
     }
     toast('측정할 보행신호를 찾지 못했어요 · 지도에서 신호를 선택해 주세요');
+    leaveSheetToMap();
+  }
+  /* 측정 대상이 없을 때 MY 등 다른 시트 화면이 남아 하단 탭과 어긋나지 않도록 지도 홈으로 되돌린다 */
+  function leaveSheetToMap() {
+    if (sheetMode !== 'home') { setSheetMode('home'); applySheetSnap('min'); }
     setActiveTab('map');
+    updateSignalHud();
+    updateLiveBanner();
   }
   function handleBottomTab(tab) {
     savedPrevTab = activeBottomTab === 'my' ? (savedPrevTab || 'map') : activeBottomTab;
@@ -4877,21 +5314,21 @@
     if (tab === 'report') {
       var it = selectedId ? itemById[selectedId] : null;
       if (it && sheetMode === 'detail') { setTab('comments'); openSheet('mid'); setActiveTab('report'); }
-      else { savedPrevTab = 'map'; openAssist(); openTicketForm(); setActiveTab('report'); }
+      else {
+        savedPrevTab = 'map';
+        if (sheetMode !== 'home') setSheetMode('home');
+        openAssist(); openTicketForm(); setActiveTab('report');
+      }
       return;
     }
     if (tab === 'saved') {
-      setSheetMode('saved');
-      sheetOpen = true;
-      sheetEl.classList.add('open');
-      sheetEl.setAttribute('aria-hidden', 'false');
-      document.body.classList.add('sheet-open');
-      applySheetSnap('mid');
+      savedOrigin = 'saved';
+      openSavedList('mid');
       setActiveTab('saved');
       return;
     }
     if (tab === 'my') {
-      savedPrevTab = activeBottomTab;
+      savedPrevTab = activeBottomTab === 'my' ? savedPrevTab : activeBottomTab;
       sheetOpen = true;
       sheetEl.classList.add('open');
       sheetEl.setAttribute('aria-hidden', 'false');
@@ -5087,8 +5524,12 @@
       nearFilter = b.getAttribute('data-nf') || 'near';
       updateNearbyList();
     });
-    $('savedBack').addEventListener('click', function () { setSheetMode('home'); applySheetSnap('mid'); setActiveTab('map'); });
-    ['sheetBody', 'savedList', 'paneNear', 'paneNation'].forEach(function (id) {
+    $('savedBack').addEventListener('click', function () {
+      if (savedOrigin === 'my') { setSheetMode('my'); applySheetSnap('mid'); setActiveTab('my'); return; }
+      setSheetMode('home'); applySheetSnap('mid'); setActiveTab('map');
+    });
+    $('subBack').addEventListener('click', function () { setSheetMode('my'); applySheetSnap('mid'); setActiveTab('my'); });
+    ['sheetBody', 'savedList', 'paneNear', 'paneNation', 'sheetMy', 'subBody'].forEach(function (id) {
       var el = $(id); if (el) el.addEventListener('scroll', updateScrollFade, { passive: true });
     });
     $('assistQuick').addEventListener('click', function (e) {
@@ -5120,18 +5561,22 @@
     $('wzNumSave').addEventListener('click', saveNumericInput);
     $('cmtForm').addEventListener('submit', submitComment);
 
-    // MY 탭 대시보드
+    // MY 탭 대시보드 — 카드·아이콘 버튼·공지·설정이 각자 정확한 화면으로 이동한다
     $('mySettings').addEventListener('click', function () { if (hasProfileNow()) openProfile(); else openLoginModal(); });
     $('myAva').addEventListener('click', function () { if (hasProfileNow()) openProfile(); else openLoginModal(); });
-    $('myCardFix').addEventListener('click', quickMeasure);
+    $('myCardFix').addEventListener('click', function () { openSubView('myfix'); });
+    $('myCardCmt').addEventListener('click', function () { openSubView('mycmt'); });
+    $('myCardFav').addEventListener('click', openFavListFromMy);
     $('myActFix').addEventListener('click', quickMeasure);
-    $('myCardCmt').addEventListener('click', function () { setActiveTab('map'); openAssist(); openTicketForm(); });
-    $('myActAsk').addEventListener('click', function () { setActiveTab('map'); openAssist(); openTicketForm(); });
-    $('myActLive').addEventListener('click', function () { openLiveDemo(); });
-    var openSaved = function () { setSheetMode('saved'); sheetOpen = true; sheetEl.classList.add('open'); sheetEl.setAttribute('aria-hidden', 'false'); document.body.classList.add('sheet-open'); applySheetSnap('mid'); setActiveTab('saved'); };
-    $('myCardFav').addEventListener('click', openSaved);
-    $('myActFav').addEventListener('click', openSaved);
-    $('myMoreFav').addEventListener('click', openSaved);
+    $('myActLive').addEventListener('click', openLiveDemo);
+    $('myActFav').addEventListener('click', openFavListFromMy);
+    $('myActAsk').addEventListener('click', openAskFromMy);
+    $('myMoreFav').addEventListener('click', openFavListFromMy);
+    $('myNoticeBtn').addEventListener('click', openNotice);
+    // 공지 모달
+    $('nmClose').addEventListener('click', closeNotice);
+    $('nmBackdrop').addEventListener('click', closeNotice);
+    $('nmOk').addEventListener('click', closeNotice);
 
     // 하단 5탭 바 · 프로필 · 로그인
     document.querySelectorAll('#tabbar .btab[data-btab]').forEach(function (b) {
@@ -5163,6 +5608,9 @@
     // 키보드 Escape
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
+      if (cmtEdit) { cancelCommentEdit(); return; }
+      if (cmtDel) { cancelDeleteComment(); return; }
+      if (!$('noticeModal').hidden) { closeNotice(); return; }
       if (!$('loginModal').hidden) { closeLoginModal(); return; }
       if (!$('profileModal').hidden) { closeProfile(); return; }
       if (!$('assistTicket').hidden) { $('assistTicket').hidden = true; return; }
@@ -5276,6 +5724,15 @@
         hudVisible: !$('signalHud').hidden, hudItemId: hudItemId,
         liveBanner: !$('liveBanner').hidden, demoStale: !!(it && it.demo && it.apiStale),
         activeBottomTab: activeBottomTab,
+        myFixN: $('myFixN') ? $('myFixN').textContent : '',
+        myCmtN: $('myCmtN') ? $('myCmtN').textContent : '',
+        savedOrigin: savedOrigin,
+        subTitle: $('subTitle') ? $('subTitle').textContent : '',
+        noticeOpen: $('noticeModal') ? !$('noticeModal').hidden : false,
+        cmtEditing: cmtEdit ? cmtEdit.id : null,
+        cmtDeleting: cmtDel ? cmtDel.id : null,
+        commentNotice: commentNotice || '',
+        activeScroll: (function () { var el = activeScrollEl(); return el ? (el.id || '') : ''; })(),
         filt: { ped: !!filt.ped, sig: !!filt.sig, live: !!filt.live, pedlive: !!filt.pedlive, nosig: !!filt.nosig },
         favOnly: !!favOnly, desktopPanel: isDesktopPanel(),
         myTabLabel: $('myTabLab') ? $('myTabLab').textContent : '',

@@ -273,7 +273,7 @@
   <div id="sheetSaved" class="sheet-saved" hidden>
     <div class="home-head">
       <div class="hh-txt">
-        <h2>저장한 신호</h2>
+        <h2 id="savedTitle">저장한 신호</h2>
         <p id="savedSub">별표한 신호를 모아 두었어요.</p>
       </div>
       <button type="button" id="savedBack" class="mini-icon" aria-label="지도로 돌아가기">
@@ -281,6 +281,20 @@
       </button>
     </div>
     <div id="savedList" class="near-list"></div>
+  </div>
+
+  <!-- MY 하위 목록: 내 보정 목록 · 내 댓글 목록 -->
+  <div id="sheetSub" class="sheet-sub" hidden>
+    <div class="home-head">
+      <div class="hh-txt">
+        <h2 id="subTitle">내 보정 목록</h2>
+        <p id="subSub"></p>
+      </div>
+      <button type="button" id="subBack" class="mini-icon" aria-label="MY로 돌아가기">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+    </div>
+    <div id="subBody" class="sub-body"></div>
   </div>
 
   <!-- MY 탭: 내 활동·바로가기 대시보드 -->
@@ -306,7 +320,7 @@
       <button type="button" id="myActFav"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.3l2.66 5.66 6.14.76-4.54 4.23 1.19 6.07L12 16.98l-5.45 3.04 1.19-6.07L3.2 9.72l6.14-.76z"/></svg></span>즐겨찾기</button>
       <button type="button" id="myActAsk"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 5.4h14.8a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H10l-4.4 3.2v-3.2H4.6A1.6 1.6 0 0 1 3 15.2V7a1.6 1.6 0 0 1 1.6-1.6Z"/></svg></span>문의·제보</button>
     </div>
-    <div class="my-notice"><b>공지</b><span>서울 보행신호 실시간 연동 · 도보 판정·5초 전 알림 추가</span></div>
+    <button type="button" class="my-notice" id="myNoticeBtn" aria-haspopup="dialog"><b>공지</b><span>서울 보행신호 실시간 연동 · 도보 판정·5초 전 알림 추가</span><svg class="mn-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
     <div class="my-sec"><b>자주 건너는 곳</b><button type="button" id="myMoreFav">전체 보기</button></div>
     <div id="myFavs" class="my-favs"></div>
   </div>
@@ -507,6 +521,21 @@
     <div class="pm-sec-t">최근 기여 기록</div>
     <div id="pmActs" class="pm-list"></div>
     <div class="pm-foot"><button type="button" id="pmLogout" class="pm-logout" hidden>로그아웃</button></div>
+  </div>
+</div>
+
+<!-- ─────────── 공지사항 모달 ─────────── -->
+<div id="noticeModal" class="pm" role="dialog" aria-modal="true" aria-labelledby="nmTitle" hidden>
+  <div class="pm-backdrop" id="nmBackdrop"></div>
+  <div class="pm-card nm-card" role="document">
+    <button type="button" id="nmClose" class="lm-close" aria-label="공지 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <h2 id="nmTitle" class="nm-title">공지사항</h2>
+    <ul class="nm-list">
+      <li><b>내 댓글 수정·삭제</b><span>내가 남긴 현장 제보를 MY 탭의 ‘내 댓글 목록’이나 신호 상세 댓글에서 바로 고치고 지울 수 있어요.</span></li>
+      <li><b>서울 보행신호 실시간 연동</b><span>지금 보고 있는 서울 교차로의 실시간 보행신호를 확인할 수 있어요. 실제 횡단 전 신호등을 꼭 눈으로 확인하세요.</span></li>
+      <li><b>도보 판정 · 5초 전 알림 추가</b><span>신호까지 걸어서 건널 수 있는지 판정하고, 신호가 바뀌기 5초 전에 미리 알려드려요.</span></li>
+    </ul>
+    <button type="button" id="nmOk" class="pm-logout nm-ok">확인</button>
   </div>
 </div>
 
