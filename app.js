@@ -20,6 +20,14 @@
   var SEOUL_PED_POLL_MS = 10000;  // 서울 T-Data 보행신호: Worker 캐시(10초)와 같은 주기로 '보고 있는 1곳만' 조회
   var SEOUL_PED_DAILY_MAX = 500;  // 이 기기의 하루 최대 서울 보행신호 요청 수(개발계정 1,000회/일 한도 보호)
   var SEOUL_PED_LS = 'kr_seoulped_calls';
+  /* 초록불 도우미 AI(Workers AI /api/ai/help) — 무료 · 과도한 호출 방지 상한 */
+  var AI_HELP_DAILY_MAX = 30;     // 기기당 하루 AI 질문 상한(localStorage)
+  var AI_HELP_COOLDOWN_MS = 3000; // 연타 방지 3초 쿨다운
+  var AI_HELP_TIMEOUT_MS = 15000; // Workers AI 응답 대기 상한
+  var AI_HELP_MAX_MSG = 300;      // Worker message 상한(≤300자)
+  var AI_HELP_MAX_CTX = 2000;     // Worker context 상한(≤2,000자)
+  var AI_HELP_TURNS = 4;          // Worker history 최근 4턴
+  var AI_HELP_LS = 'kr_ai_help';
   var LOCK_DEMO_FRESH_MS = 9000;  // 데모 신호의 마지막 수신 시각(로드 시점 기준)
   var LS = {
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
@@ -4322,15 +4330,24 @@
       })();
     }
   }
-  /* ─────────── AI 도우미 ─────────── */
-
-  /* ─────────── AI 도우미 ─────────── */
+  /* ─────────── AI 도우미 (초록불 도우미 · Workers AI /api/ai/help) ─────────── */
   var assistOpen = false;
+  var aiHelp = { lastAskAt: 0, inflight: false, history: [], lastKind: '' };
   function assistMsg(role, text, opts) {
     opts = opts || {};
     var box = $('assistMsgs');
-    var m = ce('div', 'msg ' + role);
+    var m = ce('div', 'msg ' + role + (opts.loading ? ' loading' : ''));
+    fillAssistMsg(m, text, opts);
+    box.appendChild(m);
+    box.scrollTop = box.scrollHeight;
+    return m;
+  }
+  function fillAssistMsg(m, text, opts) {
+    opts = opts || {};
+    clearNode(m);
+    if (opts.badge) m.appendChild(ce('span', 'msg-badge ' + (opts.badge === 'AI 답변' ? 'ai' : 'basic'), opts.badge));
     m.appendChild(document.createTextNode(text));
+    if (opts.note) m.appendChild(ce('span', 'msg-note', opts.note));
     if (opts.src) m.appendChild(ce('span', 'msg-src', opts.src));
     if (opts.action) {
       var btn = ce('button', 'msg-act', opts.action.label);
@@ -4338,9 +4355,139 @@
       btn.addEventListener('click', opts.action.fn);
       m.appendChild(btn);
     }
-    box.appendChild(m);
-    box.scrollTop = box.scrollHeight;
     return m;
+  }
+  function assistFill(el, text, opts) {
+    if (!el) return null;
+    el.classList.remove('loading');
+    fillAssistMsg(el, text, opts || {});
+    var box = $('assistMsgs');
+    if (box) box.scrollTop = box.scrollHeight;
+    return el;
+  }
+  function assistNote(text) {
+    var box = $('assistMsgs');
+    if (!box) return null;
+    var n = ce('div', 'as-note', text);
+    box.appendChild(n);
+    box.scrollTop = box.scrollHeight;
+    return n;
+  }
+  /* AI 질문 사용량(기기당 하루 30회 · localStorage) */
+  function aiHelpUsage() {
+    var today = fmtDateYmd(new Date());
+    var u = readJson(AI_HELP_LS, null);
+    if (!u || typeof u !== 'object' || u.d !== today || !(u.n >= 0)) u = { d: today, n: 0 };
+    return { d: today, n: Math.floor(u.n) };
+  }
+  function aiHelpBumpUsage() {
+    var u = aiHelpUsage();
+    u.n += 1;
+    writeJson(AI_HELP_LS, u);
+    return u.n;
+  }
+  function aiHelpHistory() {
+    var out = [], turns = aiHelp.history.slice(-AI_HELP_TURNS);
+    for (var i = 0; i < turns.length; i++) {
+      out.push({ role: 'user', content: String(turns[i].q).slice(0, AI_HELP_MAX_MSG) });
+      out.push({ role: 'assistant', content: String(turns[i].a).slice(0, 300) });
+    }
+    return out;
+  }
+  function aiHelpPushTurn(q, a) {
+    aiHelp.history.push({ q: String(q || '').slice(0, AI_HELP_MAX_MSG), a: String(a || '').slice(0, 600) });
+    if (aiHelp.history.length > AI_HELP_TURNS) aiHelp.history = aiHelp.history.slice(-AI_HELP_TURNS);
+  }
+  function aiHelpClean(t) {
+    return String(t || '').replace(/\r\n/g, '\n').replace(/\*\*/g, '').replace(/^\s{0,3}#{1,6}\s*/gm, '').replace(/```/g, '').trim().slice(0, 1200);
+  }
+  /* 현재 화면 요약(≤2,000자): 선택 신호명·지역·상태·남은 초·실시간/예시·내 위치 거리 */
+  function aiHelpContext() {
+    var lines = [];
+    lines.push('서비스: 초록불 지도 — 대한민국 전국 보행신호 지도(카카오맵 기반).');
+    var it = selectedId ? itemById[selectedId] : null;
+    var reg = it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null);
+    var regLabel = reg ? regionCleanLabel(reg) : '';
+    lines.push('보고 있는 지역: ' + (regLabel || (viewMode === 'overview' ? '대한민국 전체 개요' : '선택 없음')));
+    if (it) {
+      var st = itemState(it);
+      var lbl = st === 'live' ? '실시간 연동(API)'
+        : st === 'stale' ? '연동 지연(API 마지막 값)'
+          : st === 'demo' ? '연동 예시(테스트 시뮬레이션 · 실제 API 아님)'
+            : st === 'measured' ? '주민 실측'
+              : st === 'idle' ? '실시간 조회 전(서울 T-Data)'
+                : '예시값(공공데이터 기반 추정 · 실측 아님)';
+      var s = '현재 선택한 신호: ' + (it.title || '신호') + (it.id ? ' (' + it.id + ')' : '');
+      if (it.road) s += ' · 도로명: ' + String(it.road).slice(0, 60);
+      s += ' · 상태: ' + lbl;
+      if (it.vehicleLive) s += ' · 실시간 차량신호(보행신호 아님 · 직진·좌회전 기준)';
+      if (it.pedLive) s += ' · 서울 T-Data 실시간 보행신호';
+      var ri = remainInfoOf(it, Date.now());
+      if (ri && ri.text) s += ' · 남은 시간: ' + ri.text;
+      if (lastPos) s += ' · 내 위치에서 약 ' + fmtDist(haversine(lastPos.lat, lastPos.lon, it.lat, it.lon));
+      lines.push(s);
+    } else {
+      lines.push('현재 선택한 신호 없음');
+    }
+    if (lastPos) {
+      var nr = nearestLoaded();
+      if (nr && (!it || nr.item.id !== it.id)) lines.push('내 위치 주변 가장 가까운 신호: ' + (nr.item.title || '신호') + ' · 약 ' + fmtDist(nr.dist) + ' · ' + stateLabel(itemState(nr.item)));
+      else lines.push('내 위치: 확인됨(기기 위치 기준)');
+    } else {
+      lines.push('내 위치: 아직 확인 전(위치 권한 미허용 또는 추적 전)');
+    }
+    var d = new Date();
+    lines.push('현재 시각: ' + d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()));
+    lines.push('화면 기능: 지도·검색·주변 신호·신호 맞추기(주민 실측)·댓글·「오류·수정 문의」 폼. 실시간 API 연동 신호는 로그인해도 수정할 수 없음(잠금).');
+    return lines.join('\n').slice(0, AI_HELP_MAX_CTX);
+  }
+  function aiHelpFallbackNote(res) {
+    var code = (res && res.code) || '', status = (res && res.status) || 0;
+    if (status === 429 || code === 'RATE_LIMITED') {
+      var m = res && res.message ? String(res.message).trim() : '';
+      return (m ? m + ' ' : '') + '기본 안내로 답변했어요.';
+    }
+    if (code === 'TIMEOUT') return 'AI 응답이 늦어 기본 안내로 답변했어요.';
+    if (code === 'NETWORK') return '지금 연결이 원활하지 않아 기본 안내로 답변했어요.';
+    return 'AI 답변을 불러오지 못해 기본 안내로 답변했어요.';
+  }
+  /* POST {LIVE.base}/api/ai/help — { message ≤300, context ≤2,000, history 최근 4턴 } */
+  function aiHelpFetch(q, cb) {
+    var done = false, timer = 0;
+    function finish(r) {
+      if (done) return;
+      done = true;
+      if (timer) { clearTimeout(timer); timer = 0; }
+      cb(r);
+    }
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    if (ctrl) timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, AI_HELP_TIMEOUT_MS);
+    var opt = { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: '' };
+    try {
+      opt.body = JSON.stringify({ message: String(q).slice(0, AI_HELP_MAX_MSG), context: aiHelpContext(), history: aiHelpHistory() });
+    } catch (e) { finish({ ok: false, status: 0, code: 'ENCODE_ERROR', message: '' }); return; }
+    if (ctrl) opt.signal = ctrl.signal;
+    try {
+      fetch(LIVE.base + '/api/ai/help', opt).then(function (r) {
+        return r.text().then(function (t) {
+          var j = null;
+          try { j = t ? JSON.parse(t) : null; } catch (e) {}
+          if (r.ok && j && j.ok !== false && typeof j.answer === 'string' && j.answer.trim()) {
+            finish({ ok: true, answer: j.answer, model: j.model || '' });
+          } else {
+            finish({ ok: false, status: r.status, code: (j && j.error) || ('HTTP_' + r.status), message: (j && j.message) || '' });
+          }
+        }, function () {
+          finish({ ok: false, status: r.status, code: 'HTTP_' + r.status, message: '' });
+        });
+      }, function (err) {
+        var aborted = false;
+        try { aborted = !!(err && (err.name === 'AbortError' || /abort/i.test(String(err)))); } catch (e) {}
+        finish({ ok: false, status: 0, code: aborted ? 'TIMEOUT' : 'NETWORK', message: '' });
+      });
+    } catch (e) {
+      finish({ ok: false, status: 0, code: 'NETWORK', message: '' });
+    }
   }
   function currentSourceText() {
     var it = selectedId ? itemById[selectedId] : null;
@@ -4376,7 +4523,7 @@
     document.body.classList.add('assist-open');
     updateAssistCtx();
     if (!$('assistMsgs').children.length) {
-      assistMsg('bot', '안녕하세요! 초록불 지도 도우미예요. 지역·신호·측정·출처·오류 문의를 도와드릴게요. 아래 빠른 버튼을 눌러도 돼요.', { src: currentSourceText() });
+      assistMsg('bot', '안녕하세요! 초록불 지도 도우미예요. 지역·신호·측정·출처·보행 안전에 대해 자유롭게 물어보세요. 아래 빠른 버튼을 눌러도 돼요.', { src: currentSourceText() });
     }
   }
   function closeAssist() {
@@ -4759,60 +4906,105 @@
     addActivity('오류·수정 문의 접수 ' + no + ' (' + type + ')');
     toast('문의 접수 완료 · ' + no);
   }
-  function answerAssistant(text) {
+  /* 로컬 규칙 도우미 — Worker 실패·오프라인·한도 초과 시 폴백(배지: 기본 안내) 및 빠른 버튼 응답 */
+  function answerAssistant(text, opts) {
+    opts = opts || {};
     var q = String(text || '').trim();
     if (!q) return;
     var src = currentSourceText();
-    var srcShort = src.split('· ').pop();
-    var low = q.toLowerCase();
+    var badge = opts.badge || '';
+    var note = opts.note || '';
+    function say(t, o) {
+      var merged = { src: src, badge: badge, note: note };
+      if (o) for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) merged[k] = o[k];
+      return assistMsg('bot', t, merged);
+    }
     if (/(가까운|근처|주변|내 위치)/.test(q)) {
       if (lastPos) {
         var near = nearestLoaded();
-        assistMsg('bot', near ? ('지금 계신 곳에서 가장 가까운 신호는 ' + near.item.title + ' (' + fmtDist(near.dist) + ')예요. 시트를 열어 확인해 보세요.') : '내 위치 기준으로 주변 신호를 찾고 있어요. 잠시만 기다려 주세요.', {
-          src: src, action: { label: '가장 가까운 신호 열기', fn: function () { closeAssist(); findNearest(); } }
+        say(near ? ('지금 계신 곳에서 가장 가까운 신호는 ' + near.item.title + ' (' + fmtDist(near.dist) + ')예요. 시트를 열어 확인해 보세요.') : '내 위치 기준으로 주변 신호를 찾고 있어요. 잠시만 기다려 주세요.', {
+          action: { label: '가장 가까운 신호 열기', fn: function () { closeAssist(); findNearest(); } }
         });
       } else {
-        assistMsg('bot', '하단의 「가까운 곳」 버튼을 누르면 위치 권한을 묻고, 지금 계신 곳에서 가장 가까운 신호를 찾아 열어드려요. 위치를 허용하지 않아도 검색창에서 지역을 찾을 수 있어요.', { src: src });
+        say('하단의 「가까운 곳」 버튼을 누르면 위치 권한을 묻고, 지금 계신 곳에서 가장 가까운 신호를 찾아 열어드려요. 위치를 허용하지 않아도 검색창에서 지역을 찾을 수 있어요.');
       }
       return;
     }
     if (/(풀\s?사이클|맞추|측정|마법사|스톱워치|신호\s?맞)/.test(q)) {
-      assistMsg('bot', '1) 지도에서 신호를 눌러 시트를 열고 「신호 맞추기」 탭을 누르세요.\n2) 초록이 켜지는 순간 「초록 켜졌어요」\n3) 깜빡이면 「깜빡여요」 (없으면 건너뛰기)\n4) 빨강이 켜지면 「빨강 켜졌어요」\n5) 다시 초록이 켜지면 「다시 초록!」\n→ 초록·점멸·빨강·총 주기가 0.1초 단위(단조 시계)로 계산·저장되고 「주민 실측」으로 바뀌어요. 숫자 입력 탭도 있어요.', { src: src });
+      say('1) 지도에서 신호를 눌러 시트를 열고 「신호 맞추기」 탭을 누르세요.\n2) 초록이 켜지는 순간 「초록 켜졌어요」\n3) 깜빡이면 「깜빡여요」 (없으면 건너뛰기)\n4) 빨강이 켜지면 「빨강 켜졌어요」\n5) 다시 초록이 켜지면 「다시 초록!」\n→ 초록·점멸·빨강·총 주기가 0.1초 단위(단조 시계)로 계산·저장되고 「주민 실측」으로 바뀌어요. 숫자 입력 탭도 있어요.');
       return;
     }
     if (/(잠금|실시간|api|연동|지연)/i.test(q)) {
-      assistMsg('bot', '실시간 API 연동은 아직 준비 중이에요. 지금은 울산 남구에 잠금·표시 방식을 미리 보여 드리는 테스트 예시 1곳(시뮬레이션 · 실제 API 아님)만 있고, 배지에 「연동 예시」로 표시되며 로그인해도 수정할 수 없어요. 실제로 연동된 신호는 공식 값이 자동 갱신되고, 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 「연동 지연」으로 바뀝니다.', { src: src });
+      say('실시간 API 연동은 아직 준비 중이에요. 지금은 울산 남구에 잠금·표시 방식을 미리 보여 드리는 테스트 예시 1곳(시뮬레이션 · 실제 API 아님)만 있고, 배지에 「연동 예시」로 표시되며 로그인해도 수정할 수 없어요. 실제로 연동된 신호는 공식 값이 자동 갱신되고, 응답이 ' + Math.round(LOCK_STALE_MS / 1000) + '초 넘게 끊기면 「연동 지연」으로 바뀝니다.');
       return;
     }
     if (/(출처|기준일|데이터|공공|통계|커버|어디까지|왜\s?없)/.test(q)) {
-      assistMsg('bot', '데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전북 전주시 덕진구 보완 자료 632곳(2021 전북 + OSM 보완)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이에요. 자세한 시도별 현황은 상단 i 버튼에 있어요.', { src: src });
+      say('데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전북 전주시 덕진구 보완 자료 632곳(2021 전북 + OSM 보완)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구는 0건, 서울은 동작구만, 전북은 군산·진안·무주 중심이에요. 자세한 시도별 현황은 상단 i 버튼에 있어요.');
       return;
     }
     if (/(오류|신고|문의|수정|틀렸|오입력|누락|제보)/.test(q)) {
-      assistMsg('bot', '오류·수정 문의는 아래 폼에서 유형을 고르고 한 줄 설명을 남겨 주세요. 현재 선택한 신호 ID와 지역이 자동으로 첨부되고, 접수 번호가 발급돼요.', { src: src });
+      say('오류·수정 문의는 아래 폼에서 유형을 고르고 한 줄 설명을 남겨 주세요. 현재 선택한 신호 ID와 지역이 자동으로 첨부되고, 접수 번호가 발급돼요.');
       openTicketForm();
       return;
     }
     if (/(전주|전북|덕진)/.test(q)) {
-      assistMsg('bot', '전북 전주시 덕진구에는 전북특별자치도 2021 자료와 OSM 보완 632곳(횡단보도 556 · 신호등 그룹 66 · OSM 보완 10)이 수록돼 있어요. 검색창에 「전주」를 입력해 이동하세요.', { src: src });
+      say('전북 전주시 덕진구에는 전북특별자치도 2021 자료와 OSM 보완 632곳(횡단보도 556 · 신호등 그룹 66 · OSM 보완 10)이 수록돼 있어요. 검색창에 「전주」를 입력해 이동하세요.');
       return;
     }
     if (/(회전|나침반|돌려|북쪽)/.test(q)) {
-      assistMsg('bot', '두 손가락으로 비틀면(모바일) 또는 Shift+드래그(PC)로 지도를 360° 돌릴 수 있어요. 오른쪽 나침반을 누르면 정북으로 돌아오고, ⟲/⟳ 버튼은 30°씩 회전해요. 마커와 클러스터 숫자는 항상 정방향이에요.', { src: src });
+      say('두 손가락으로 비틀면(모바일) 또는 Shift+드래그(PC)로 지도를 360° 돌릴 수 있어요. 오른쪽 나침반을 누르면 정북으로 돌아오고, ⟲/⟳ 버튼은 30°씩 회전해요. 마커와 클러스터 숫자는 항상 정방향이에요.');
       return;
     }
-    assistMsg('bot', '지도에서 지역을 검색하거나 주요 지역 칩을 눌러 샤드를 불러오면, 신호를 눌러 시간을 맞추고 한 줄 제보를 남길 수 있어요. 「가까운 신호」·「풀 사이클 맞추는 법」·「실시간 API 잠금 이유」·「오류·수정 문의」를 물어보세요.', { src: src });
+    say('지도에서 지역을 검색하거나 주요 지역 칩을 눌러 샤드를 불러오면, 신호를 눌러 시간을 맞추고 한 줄 제보를 남길 수 있어요. 「가까운 신호」·「풀 사이클 맞추는 법」·「실시간 API 잠금 이유」·「오류·수정 문의」를 물어보세요.');
   }
+  /* 자유 질문: Workers AI(/api/ai/help) 우선 → 실패·오프라인·한도 초과 시 로컬 규칙 도우미로 폴백 */
   function sendAssistantInput(e) {
     if (e && e.preventDefault) e.preventDefault();
     var input = $('assistInput');
     var q = input.value.trim();
     if (!q) return;
-    var chk = moderateText(q, { maxLen: 160 });
+    var chk = moderateText(q, { maxLen: AI_HELP_MAX_MSG });
     if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { toast(chk.reason); return; }
+    if (aiHelp.inflight) { toast('앞선 질문의 답변을 준비하고 있어요'); return; }
+    var usage = aiHelpUsage();
+    var canAi = LIVE.enabled && usage.n < AI_HELP_DAILY_MAX;
+    if (canAi) {
+      var now = Date.now();
+      var gap = now - aiHelp.lastAskAt;
+      if (aiHelp.lastAskAt && gap < AI_HELP_COOLDOWN_MS) {
+        var waitSec = Math.max(1, Math.ceil((AI_HELP_COOLDOWN_MS - gap) / 1000));
+        assistNote('잠시만요 — 질문은 3초에 한 번까지 보낼 수 있어요. (' + waitSec + '초 뒤에 다시 보내 주세요)');
+        toast('질문은 3초에 한 번까지 보낼 수 있어요');
+        return;   // 입력값은 그대로 남겨 둔다
+      }
+      aiHelp.lastAskAt = now;
+      aiHelpBumpUsage();
+    }
     input.value = '';
     assistMsg('user', q);
-    setTimeout(function () { answerAssistant(q); }, 140);
+    if (!canAi) {
+      aiHelp.lastKind = 'basic';
+      answerAssistant(q, {
+        badge: '기본 안내',
+        note: (LIVE.enabled && usage.n >= AI_HELP_DAILY_MAX) ? ('오늘 AI 질문 ' + AI_HELP_DAILY_MAX + '회를 모두 사용해 기본 안내로 답변했어요.') : ''
+      });
+      return;
+    }
+    aiHelp.inflight = true;
+    var loadEl = assistMsg('bot', '답변을 준비하고 있어요…', { loading: true });
+    aiHelpFetch(q, function (res) {
+      aiHelp.inflight = false;
+      if (res.ok) {
+        aiHelp.lastKind = 'ai';
+        var answer = aiHelpClean(res.answer);
+        assistFill(loadEl, answer, { badge: 'AI 답변', src: currentSourceText() });
+        aiHelpPushTurn(q, answer);
+        return;
+      }
+      if (loadEl && loadEl.parentNode) loadEl.parentNode.removeChild(loadEl);
+      aiHelp.lastKind = 'basic';
+      answerAssistant(q, { badge: '기본 안내', note: aiHelpFallbackNote(res) });
+    });
   }
 
   /* ─────────── Supabase(설정 시) ─────────── */
@@ -5539,7 +5731,7 @@
       if (q === 'ticket') { openTicketForm(); return; }
       var qmap = { near: '가까운 신호 찾는 법', wizard: '풀 사이클 맞추는 법', lock: '실시간 API 잠금 이유' };
       assistMsg('user', qmap[q] || q);
-      setTimeout(function () { answerAssistant(qmap[q] || q); }, 120);
+      setTimeout(function () { answerAssistant(qmap[q] || q, { badge: '기본 안내' }); }, 120);
     });
     $('assistForm').addEventListener('submit', sendAssistantInput);
     $('assistTicket').addEventListener('submit', submitTicket);
@@ -5713,6 +5905,7 @@
         selectedId: selectedId, sheetOpen: sheetOpen, tab: sheetTab, sheetSnap: sheetSnap, sheetMode: sheetMode,
         homeSeg: homeSeg, nearFilter: nearFilter, focusCode: focusCode,
         rotDeg: rotDeg, searchOpen: searchOpen, assistOpen: assistOpen,
+        aiEnabled: LIVE.enabled, aiUsage: aiHelpUsage().n, aiDailyMax: AI_HELP_DAILY_MAX, aiLastKind: aiHelp.lastKind, aiInflight: aiHelp.inflight,
         infoOpen: !$('infoPop').hidden, profileOpen: !$('profileModal').hidden, loginOpen: !$('loginModal').hidden,
         toast: $('toast').textContent, offline: !$('offlineBar').hidden,
         cloudRows: Object.keys(cloudRows).length, cloudLive: !!CFG.live,
@@ -5740,6 +5933,14 @@
       };
     },
     openLiveDemo: function () { openLiveDemo(); },
+    aiState: function () {
+      return {
+        enabled: LIVE.enabled, base: LIVE.base, usage: aiHelpUsage().n, dailyMax: AI_HELP_DAILY_MAX,
+        cooldownMs: AI_HELP_COOLDOWN_MS, inflight: aiHelp.inflight, lastKind: aiHelp.lastKind,
+        historyTurns: aiHelp.history.length, lastAskAt: aiHelp.lastAskAt
+      };
+    },
+    aiContextPreview: function () { return aiHelpContext(); },
     setHomeSeg: function (s) { setHomeSeg(s); },
     stopTracking: function () { stopTracking(true); },
     select: function (id) { return selectItem(id, { pan: false }); },
