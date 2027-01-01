@@ -4578,9 +4578,19 @@
       return;
     }
     if (/^api-ulsan-/.test(id)) {
-      var fin = function () { finish(itemById[id] || null); };
-      if (LIVE.loading && LIVE.loading.then) LIVE.loading.then(fin, fin);
-      else setTimeout(fin, 1200);
+      /* Worker 응답이 늦어 첫 로딩이 실패하면 한 번 더 시도한다(최대 2회) */
+      var liveTries = 0;
+      var afterLive = function () {
+        if (itemById[id]) return finish(itemById[id]);
+        if (!LIVE.enabled || liveTries >= 1) return finish(null);
+        liveTries++;
+        try { LIVE.started = false; startLiveLayer(); } catch (e) { return finish(null); }
+        if (LIVE.loading && LIVE.loading.then) LIVE.loading.then(afterLive, afterLive);
+        else finish(null);
+      };
+      if (LIVE.loading && LIVE.loading.then) LIVE.loading.then(afterLive, afterLive);
+      else if (LIVE.enabled) afterLive();
+      else setTimeout(function () { finish(itemById[id] || null); }, 800);
       return;
     }
     var code = regionCodeFromSignalId(id);
@@ -4641,9 +4651,10 @@
       deepLinkState.status = 'coords';
       return;
     }
+    var guardMs = /^api-ulsan-/.test(d.id) ? 24000 : 12000;   // 울산 실시간은 Worker 응답을 기다리느라 조금 더 준다
     var guard = setInterval(function () {
       if (deepLinkState.status !== 'pending') { clearInterval(guard); guard = 0; return; }
-      if (Date.now() - deepLinkStartedAt >= 12000) { clearInterval(guard); guard = 0; deepLinkNotFound(); }
+      if (Date.now() - deepLinkStartedAt >= guardMs) { clearInterval(guard); guard = 0; deepLinkNotFound(); }
     }, 400);
     resolveSharedSignal(d, function (it) {
       if (guard) { clearInterval(guard); guard = 0; }
