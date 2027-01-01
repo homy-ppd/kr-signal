@@ -7405,7 +7405,7 @@
     hero.appendChild(rec);
     var nowL = ce('div', 'gwh-now'); nowL.id = 'gwHeroNow'; hero.appendChild(nowL);
     var cta = ce('button', 'gw-start-btn'); cta.type = 'button'; cta.id = 'gwStartBtn';
-    cta.innerHTML = '<svg class="gw-ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="gw-ring-bg" cx="18" cy="18" r="15"/><circle class="gw-ring-fg" id="gwRingFg" cx="18" cy="18" r="15"/></svg><span class="gw-start-ico" id="gwStartIco" aria-hidden="true">▶</span><span class="gw-start-lab" id="gwStartLab">지금 출발 안내 시작</span>';
+    cta.innerHTML = '<svg class="gw-ring" id="gwRing" viewBox="0 0 36 36" aria-hidden="true"><circle class="gw-ring-bg" cx="18" cy="18" r="15"/><circle class="gw-ring-fg" id="gwRingFg" cx="18" cy="18" r="15"/></svg><span class="gw-start-ico" id="gwStartIco" aria-hidden="true">▶</span><span class="gw-start-lab" id="gwStartLab">지금 출발 안내 시작</span>';
     cta.addEventListener('click', gwOnStartBtn);
     hero.appendChild(cta);
     hero.appendChild(gwBtn('gw-start-now', '지금 바로 출발하기 →', function () { var rr = gwActiveRoute(); if (rr) gwStartGuidance(rr, false); }, { id: 'gwStartNow' }));
@@ -7620,8 +7620,9 @@
           var frac = Math.max(0, Math.min(1, (cd.endAt - now) / (cd.total * 1000)));
           ring.style.strokeDasharray = C.toFixed(2);
           ring.style.strokeDashoffset = (C * (1 - frac)).toFixed(2);
-          ring.style.opacity = '1';
-        } else ring.style.opacity = '0';
+        }
+        var ringSvg = $('gwRing');
+        if (ringSvg) ringSvg.style.opacity = (ringShow && cd) ? '1' : '0';
       }
       if (startNow) startNow.hidden = !(opt && opt.best.d > 0 && !cd && !navHere && n);
     }
