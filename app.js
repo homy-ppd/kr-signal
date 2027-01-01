@@ -117,12 +117,19 @@
   var shardCache = new Map();       // code -> shard { region, raw, items }
   var shardInflight = {};           // code -> Promise
   var shardFailed = {};             // code -> timestamp
-  var markersByCode = {};           // code -> { markers:[], items:[] }
+  var markersByCode = {};           // code -> { markers:[], items:[] } (생성한 마커 묶음 캐시)
+  var desiredCodes = [];            // 샤드 모드에서 지금 화면에 보여야 할 지역 코드
   var itemById = {};                // id -> item (파싱된 모든 항목)
   var activeMarkers = [], activeItems = [];
+  var activeIds = {};               // id -> 1 (activeItems 와 같은 집합 · 차분 계산용)
   var bubbles = [];                 // 개요 지역 버블 마커
+  var bubbleMap = {};               // code -> { marker, svgKey }
+  var bubbleSig = '';               // 마지막 개요 버블 배치 서명 (같으면 재생성 생략)
+  var bubbleSvgCache = {};          // code -> { svg, w, h, uri, label, total }
   var viewMode = 'none';            // 'overview' | 'shards' | 'none'
   var viewSeq = 0, viewTimer = 0;
+  var nearDirty = true, nearSig = '';   // 내 주변 목록: 숨김 중 변경 표시 · 같은 내용 재렌더 방지
+  var hudPickKey = '', hudPickId = null;
   var focusCode = null;             // 검색·칩으로 고른 지역(드래그 전까지 그 지역만)
   var markers = {};                 // active id -> marker (호환용)
   var imgCache = {};
@@ -142,6 +149,9 @@
   var toastTimer = 0;
   var tickTimer = 0;
   var rotDeg = 0, rotAnimId = 0, rotDraggable = null;
+  var rotWant = 0, rotRaf = 0, rotLabelDeg = null, rotPendingApply = false;   // 회전은 rAF당 1회만 반영
+  var panDX = 0, panDY = 0, gestRaf = 0;             // 회전 상태 팬도 rAF로 합쳐서 1회 반영
+  var markerLayer = null, rotEndTimer = 0;           // 역회전 CSS 변수를 마커 레이어에만 적용
   var stageEl = null, viewEl = null, touchPan = null, twistState = null, mouseDrag = null;
   var mapSky = false;
   var nearRenderToken = 0;
@@ -612,15 +622,15 @@
 
   /* ─────────── 개요(지역 버블) ─────────── */
   function clearBubbles() {
-    bubbles.forEach(function (m) { try { m.setMap(null); } catch (e) {} });
-    bubbles = [];
+    Object.keys(bubbleMap).forEach(function (code) { try { bubbleMap[code].marker.setMap(null); } catch (e) {} });
+    bubbleMap = {}; bubbles = []; bubbleSig = '';
   }
   function clearItemMarkers() {
+    // 클러스터에서만 내리고, 만들어 둔 마커 묶음(markersByCode)은 캐시로 남겨 모드 전환 시 재생성을 피한다.
     if (clusterer && activeMarkers.length) {
       try { clusterer.removeMarkers(activeMarkers); } catch (e) {}
     }
-    activeMarkers = []; activeItems = []; markers = {};
-    markersByCode = {};
+    activeMarkers = []; activeItems = []; activeIds = {}; markers = {};
   }
   function bubbleScreenPoint(lat, lon, b) {
     try {
@@ -680,6 +690,8 @@
   }
   function bubbleSvg(r) {
     var label = regionShortLabel(r);
+    var hit = bubbleSvgCache[r.code];
+    if (hit && hit.label === label && hit.total === r.total) return hit;   // 라벨·개수는 고정 → SVG·데이터 URI 재사용
     var cnt = fmtCompact(r.total);
     var isDemo = !!(r.locked && r.lockedDemo);
     var lw = measureTextWidth(label, '700 11px Pretendard, -apple-system, Apple SD Gothic Neo, sans-serif');
@@ -694,7 +706,9 @@
       '<text x="9" y="15.8" font-family="Pretendard,Apple SD Gothic Neo,sans-serif" font-size="11" font-weight="700" fill="#191F28" letter-spacing="-.25">' + escXml(label) + '</text>' +
       '<text x="' + (w - 9) + '" y="15.7" text-anchor="end" font-family="Pretendard,Apple SD Gothic Neo,sans-serif" font-size="10" font-weight="700" fill="' + cntFill + '">' + escXml(cnt) + '</text>' +
       '</svg>';
-    return { svg: s, w: w, h: h };
+    hit = { svg: s, w: w, h: h, label: label, total: r.total, uri: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s) };
+    bubbleSvgCache[r.code] = hit;
+    return hit;
   }
   function getMapUsableRect() {
     var W = window.innerWidth || 390, H = window.innerHeight || 844;
@@ -714,14 +728,19 @@
     return { left: left, top: top, right: Math.max(left + 140, right), bottom: Math.max(top + 120, bottom), W: W, H: H };
   }
   function setOverview(token, cands) {
+    var wasOverview = viewMode === 'overview';
     viewMode = 'overview';
     document.body.dataset.view = 'overview';
-    clearItemMarkers();
-    clearBubbles();
-    // 개요(지역 버블)에서도 켜 둔 실시간 레이어(서울 보행신호 샘플 등)는 지도에 남긴다.
-    addLiveOverlayMarkers();
-    if (clusterer && activeMarkers.length) { try { clusterer.addMarkers(activeMarkers); } catch (e) {} }
-    updateMarkerStates(true);
+    if (!wasOverview) {
+      clearItemMarkers();
+      desiredCodes = [];
+      // 개요(지역 버블)에서도 켜 둔 실시간 레이어(울산 차량신호 · 서울 보행신호 샘플)는 지도에 남긴다.
+      addLiveOverlayMarkers();
+      if (clusterer && activeMarkers.length) {
+        try { clusterer.addMarkers(activeMarkers); } catch (e) {}
+        updateMarkerStates();
+      }
+    }
     var b = currentBounds();
     if (!b) { syncChipUI(); updateNearbyList(); updateSignalHud(); updateLiveBanner(); return; }
     var rect = getMapUsableRect();
@@ -748,21 +767,46 @@
       if (collide) continue;
       kept.push(box);
     }
-    kept.forEach(function (k) {
-      var uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(k.bs.svg);
-      var mk = new kakao.maps.Marker({
-        position: new kakao.maps.LatLng(k.r.center[0], k.r.center[1]),
-        image: new kakao.maps.MarkerImage(uri, new kakao.maps.Size(k.bs.w, k.bs.h), { offset: new kakao.maps.Point(k.bs.w / 2, k.bs.h / 2) }),
-        clickable: true, zIndex: 3
+    // 배치 구성이 이전과 같으면 마커를 손대지 않는다 (팬 정지 때마다 전체 버블 재생성·깜빡임 방지)
+    var sig = '';
+    for (var ki = 0; ki < kept.length; ki++) sig += kept[ki].r.code + ':' + kept[ki].bs.w + ';';
+    if (sig !== bubbleSig) {
+      bubbleSig = sig;
+      var seen = {};
+      kept.forEach(function (k) {
+        var code = k.r.code; seen[code] = 1;
+        var entry = bubbleMap[code];
+        if (entry) {
+          if (entry.w !== k.bs.w || entry.uri !== k.bs.uri) {
+            try {
+              entry.marker.setImage(new kakao.maps.MarkerImage(k.bs.uri, new kakao.maps.Size(k.bs.w, k.bs.h), { offset: new kakao.maps.Point(k.bs.w / 2, k.bs.h / 2) }));
+              entry.w = k.bs.w; entry.uri = k.bs.uri;
+            } catch (e) {}
+          }
+          return;
+        }
+        var mk = new kakao.maps.Marker({
+          position: new kakao.maps.LatLng(k.r.center[0], k.r.center[1]),
+          image: new kakao.maps.MarkerImage(k.bs.uri, new kakao.maps.Size(k.bs.w, k.bs.h), { offset: new kakao.maps.Point(k.bs.w / 2, k.bs.h / 2) }),
+          clickable: true, zIndex: 3
+        });
+        (function (reg) {
+          kakao.maps.event.addListener(mk, 'click', function () {
+            if (Date.now() - lastDragEndAt < 350) return;
+            lastMarkerClickAt = Date.now();
+            flyToRegion(reg.code);
+          });
+        })(k.r);
+        mk.setMap(map);
+        bubbleMap[code] = { marker: mk, w: k.bs.w, uri: k.bs.uri };
       });
-      kakao.maps.event.addListener(mk, 'click', function () {
-        if (Date.now() - lastDragEndAt < 350) return;
-        lastMarkerClickAt = Date.now();
-        flyToRegion(k.r.code);
+      Object.keys(bubbleMap).forEach(function (code) {
+        if (seen[code]) return;
+        try { bubbleMap[code].marker.setMap(null); } catch (e) {}
+        delete bubbleMap[code];
       });
-      mk.setMap(map);
-      bubbles.push(mk);
-    });
+      bubbles = Object.keys(bubbleMap).map(function (code) { return bubbleMap[code].marker; });
+    }
     syncChipUI();
     syncRegionChipUI();
     updateNearbyList();
@@ -778,15 +822,7 @@
     syncRegionChipUI();
     updateLiveBanner();
     var desired = cands.map(function (r) { return r.code; });
-    // 화면 밖으로 나간 지역 마커 정리
-    Object.keys(markersByCode).forEach(function (code) {
-      if (desired.indexOf(code) < 0) {
-        var entry = markersByCode[code];
-        try { clusterer.removeMarkers(entry.markers); } catch (e) {}
-        entry.markers.forEach(function (m) { try { m.setMap(null); } catch (e) {} });
-        delete markersByCode[code];
-      }
-    });
+    desiredCodes = desired;
     // 아직 없는 샤드 요청 (실패 후 4초 내 재시도 방지)
     var toLoad = desired.filter(function (code) {
       if (shardCache.has(code)) return false;
@@ -798,6 +834,8 @@
       syncMarkersForDesired(desired);
       return;
     }
+    // 이미 갖고 있는 지역 마커는 먼저 반영하고, 새 샤드는 도착하는 대로 합친다
+    syncMarkersForDesired(desired);
     Promise.all(toLoad.map(function (code) {
       return getShard(code).then(function (sh) { return { code: code, ok: true, sh: sh }; })
         .catch(function (err) { return { code: code, ok: false, err: err }; });
@@ -813,12 +851,12 @@
     });
   }
   function syncMarkersForDesired(desired) {
-    // 로드된(캐시에 있는) 지역만 마커 생성
+    // 로드된(캐시에 있는) 지역만 마커 생성 (이미 만들어 둔 지역은 만들어 둔 마커를 재사용)
     desired.forEach(function (code) {
       if (markersByCode[code]) return;
       var sh = shardCache.get(code);
       if (!sh) return;
-      var ms = [], its = [];
+      var ms = [], its = [], vks = [];
       for (var i = 0; i < sh.items.length; i++) {
         var it = sh.items[i];
         var m = new kakao.maps.Marker({ position: new kakao.maps.LatLng(it.lat, it.lon), clickable: true });
@@ -829,13 +867,22 @@
             selectItem(item.id, { pan: true });
           });
         })(it);
-        m.setImage(getMarkerImage(it, itemState(it), false));
+        var st0 = itemState(it);
+        m.setImage(getMarkerImage(it, st0, false));
         m.setZIndex(1);
         ms.push(m); its.push(it);
+        vks.push(st0 + (favs[it.id] ? '|f' : ''));
       }
-      markersByCode[code] = { markers: ms, items: its };
+      markersByCode[code] = { markers: ms, items: its, visKeys: vks };
     });
+    pruneMarkerCache(desired);
     rebuildActiveMarkers();
+  }
+  function pruneMarkerCache(keep) {
+    // 화면 밖으로 나간 지역의 마커 묶음은 정리하되, 최근 몇 개는 남겨 되돌아올 때 재생성을 피한다
+    var codes = Object.keys(markersByCode);
+    if (codes.length <= 8) return;
+    codes.forEach(function (c) { if (keep.indexOf(c) < 0) delete markersByCode[c]; });
   }
   function passFilter(it) {
     if (!filt[it.layer]) return false;
@@ -855,37 +902,65 @@
         var lm = store.markers[lit.id];
         if (!lm) continue;
         if (markers[lit.id]) continue;
-        activeItems.push(lit); activeMarkers.push(lm);
-        markers[lit.id] = { marker: lm, item: lit, visKey: '', sel: false };
+        activeItems.push(lit); activeMarkers.push(lm); activeIds[lit.id] = 1;
+        markers[lit.id] = { marker: lm, item: lit, visKey: lm._krVk || '', sel: false };
       }
     }
   }
   function rebuildActiveMarkers() {
     if (!clusterer) return;
-    if (activeMarkers.length) { try { clusterer.removeMarkers(activeMarkers); } catch (e) {} }
-    activeMarkers = []; activeItems = []; markers = {};
-    Object.keys(markersByCode).forEach(function (code) {
+    var want = {}, wantItems = [], wantMarkers = [];
+    desiredCodes.forEach(function (code) {
       var e = markersByCode[code];
+      if (!e) return;
       for (var i = 0; i < e.items.length; i++) {
         var it = e.items[i];
-        if (!passFilter(it)) continue;
-        var m = e.markers[i];
-        activeItems.push(it); activeMarkers.push(m);
-        markers[it.id] = { marker: m, item: it, visKey: '', sel: false };
+        if (want[it.id] || !passFilter(it)) continue;
+        want[it.id] = 1; wantItems.push(it); wantMarkers.push(e.markers[i]);
       }
     });
     // 실시간 레이어 — 샤드 경계와 무관하게 교차로를 그린다(울산 차량신호 · 서울 보행신호 샘플).
-    addLiveOverlayMarkers();
-    if (activeMarkers.length) {
-      try { clusterer.addMarkers(activeMarkers); } catch (e) {}
+    if (LIVE.enabled) {
+      var stores = [LIVE, PED];
+      for (var s = 0; s < stores.length; s++) {
+        var store = stores[s];
+        if (!store || !store.items.length) continue;
+        for (var li = 0; li < store.items.length; li++) {
+          var lit = store.items[li];
+          if (want[lit.id] || !passFilter(lit)) continue;
+          var lm = store.markers[lit.id];
+          if (!lm) continue;
+          want[lit.id] = 1; wantItems.push(lit); wantMarkers.push(lm);
+        }
+      }
     }
-    updateMarkerStates(true);
+    // 차분: 빠져야 할 마커만 빼고, 새로 들어온 마커만 넣는다 (같은 세트면 clusterer 호출 자체가 없다)
+    var removeMs = [];
+    for (var a = 0; a < activeItems.length; a++) {
+      if (!want[activeItems[a].id]) removeMs.push(activeMarkers[a]);
+    }
+    var addMs = [];
+    for (var w = 0; w < wantItems.length; w++) {
+      if (!activeIds[wantItems[w].id]) addMs.push(wantMarkers[w]);
+    }
+    if (removeMs.length) { try { clusterer.removeMarkers(removeMs); } catch (e) {} }
+    if (addMs.length) { try { clusterer.addMarkers(addMs); } catch (e) {} }
+    var oldMarkers = markers;
+    activeItems = wantItems; activeMarkers = wantMarkers; activeIds = {};
+    markers = {};
+    for (var j = 0; j < wantItems.length; j++) {
+      var it2 = wantItems[j], id2 = it2.id, o = oldMarkers[id2];
+      activeIds[id2] = 1;
+      var vk = (o && o.marker === wantMarkers[j]) ? o.visKey : (wantMarkers[j]._krVk || '');
+      markers[id2] = { marker: wantMarkers[j], item: it2, visKey: vk, sel: false };
+    }
+    updateMarkerStates();
     syncChipUI();
     updateNearbyList();
     updateSignalHud();
   }
   function updateMarkerStates(force) {
-    var now = Date.now();
+    // force 여부와 관계없이 visKey가 같으면 이미지·zIndex를 다시 쓰지 않는다 (같은 값 재기록으로 인한 클러스터러 재드로잉 방지)
     for (var i = 0; i < activeItems.length; i++) {
       var it = activeItems[i];
       var m = markers[it.id];
@@ -893,11 +968,12 @@
       var st = itemState(it);
       var sel = it.id === selectedId;
       var key = st + (sel ? '|s' : '') + (favs[it.id] ? '|f' : '');
-      if (!force && m.visKey === key) continue;
+      if (m.visKey === key) continue;
       m.visKey = key;
       try {
         m.marker.setImage(getMarkerImage(it, st, sel));
         m.marker.setZIndex(sel ? 30 : (favs[it.id] ? 5 : 1));
+        m.marker._krVk = key;
       } catch (e) {}
     }
   }
@@ -912,6 +988,7 @@
     try {
       m.marker.setImage(getMarkerImage(it, st, sel));
       m.marker.setZIndex(sel ? 30 : (favs[id] ? 5 : 1));
+      m.marker._krVk = key;
     } catch (e) {}
   }
   function syncChipUI() {
@@ -936,6 +1013,8 @@
     }
   }
   function setText(el, txt) { if (el && el._t !== txt) { el._t = txt; el.textContent = txt; } }
+  function setData(el, k, v) { if (el && el.dataset[k] !== v) el.dataset[k] = v; }
+  function setHidden(el, hidden) { if (el && el.hidden !== !!hidden) el.hidden = !!hidden; }
 
   function isDesktopPanel() {
     try { return !!(window.matchMedia && window.matchMedia('(min-width: 900px)').matches); } catch (e) { return false; }
@@ -1168,12 +1247,51 @@
     rotDraggable = want;
     try { if (map.setDraggable) map.setDraggable(want); } catch (e) {}
   }
+  function findMarkerLayer() {
+    try {
+      var root = $('map'); if (!root) return null;
+      var list = root.querySelectorAll('div');
+      for (var i = list.length - 1; i >= 0; i--) {
+        var el = list[i], s = el.getAttribute('style') || '';
+        if (s.indexOf('translateZ') >= 0 && el.parentElement && el.parentElement.parentElement && el.parentElement.parentElement.id === 'map') return el;
+      }
+      var outer = root.firstElementChild;
+      if (outer && outer.firstElementChild) {
+        var kids = outer.firstElementChild.children;
+        for (var k = kids.length - 1; k >= 0; k--) {
+          if ((kids[k].getAttribute('style') || '').indexOf('translateZ') >= 0) return kids[k];
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+  function setRotating(on) {
+    if (document.body.classList.contains('is-rotating') === !!on) return;
+    document.body.classList.toggle('is-rotating', !!on);
+  }
+  function clearRotEndTimer() { if (rotEndTimer) { clearTimeout(rotEndTimer); rotEndTimer = 0; } }
+  function endRotatingSoon() {
+    clearRotEndTimer();
+    rotEndTimer = setTimeout(function () {
+      rotEndTimer = 0;
+      if (!rotRaf && !rotAnimId && !mouseDrag && !twistState && !touchPan) setRotating(false);
+    }, 140);
+  }
   function applyRot(deg) {
     rotDeg = normDeg(deg);
+    rotWant = rotDeg;
+    // 스테이지 회전은 transform 을 직접 쓴다. CSS 변수로 넘기면 변수 변경이 상속돼
+    // 타일·마커까지 수백 노드의 스타일이 매 프레임 재계산되지만, transform 변경은 이 레이어에만 적용된다.
     if (stageEl) {
-      stageEl.style.setProperty('--map-deg', rotDeg.toFixed(2) + 'deg');
-      stageEl.style.setProperty('--map-rot', (-rotDeg).toFixed(2) + 'deg');
+      stageEl.style.transform = 'translate3d(-50%, -50%, 0) rotate(' + rotDeg.toFixed(2) + 'deg)';
+      stageEl.dataset.rot = rotDeg.toFixed(2);
     }
+    // 역회전(마커·클러스터를 화면 기준 똑바로)은 마커 레이어의 CSS 변수 1개만 갱신한다.
+    // 스테이지 전체에 변수를 걸면 타일·오버레이까지 수백 노드의 스타일이 매 프레임 재계산된다.
+    if (!markerLayer) markerLayer = findMarkerLayer();
+    var invEl = markerLayer || stageEl;
+    if (invEl) invEl.style.setProperty('--map-rot', (-rotDeg).toFixed(2) + 'deg');
+    if (invEl !== stageEl && stageEl && stageEl.style.getPropertyValue('--map-rot')) stageEl.style.removeProperty('--map-rot');
     var on = isRotated();
     if (document.body.classList.contains('rot-on') !== on) document.body.classList.toggle('rot-on', on);
     var btn = $('rotBtn');
@@ -1183,18 +1301,44 @@
         btn.classList.toggle('rot-on', on);
         btn.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
-      var lbl = on ? ('나침반 · 지도 ' + Math.round(rotDeg) + '° 회전됨 · 탭하면 정북 복귀') : '나침반 · 정북 방향 · 탭하면 정북 복귀';
-      if (btn.getAttribute('aria-label') !== lbl) btn.setAttribute('aria-label', lbl);
+      var rd = Math.round(rotDeg);
+      if (rotLabelDeg !== rd) {
+        rotLabelDeg = rd;
+        var lbl = on ? ('나침반 · 지도 ' + rd + '° 회전됨 · 탭하면 정북 복귀') : '나침반 · 정북 방향 · 탭하면 정북 복귀';
+        if (btn.getAttribute('aria-label') !== lbl) btn.setAttribute('aria-label', lbl);
+      }
     }
     syncMapDraggable();
   }
-  function stopRotAnim() { if (rotAnimId) { try { cancelAnimationFrame(rotAnimId); } catch (e) {} rotAnimId = 0; } }
+  /* 제스처(회전·회전 상태 팬)는 rAF당 1회만 DOM·지도에 반영한다 */
+  function flushGesture() {
+    gestRaf = 0;
+    if (rotPendingApply) {
+      rotPendingApply = false;
+      applyRot(rotWant);
+    }
+    if (panDX || panDY) {
+      var dx = panDX, dy = panDY; panDX = 0; panDY = 0;
+      panScreen(dx, dy);
+    }
+    endRotatingSoon();
+  }
+  function scheduleGesture() { if (!gestRaf) gestRaf = requestAnimationFrame(flushGesture); }
+  function requestRot(deg) { rotWant = normDeg(deg); rotPendingApply = true; setRotating(true); scheduleGesture(); }
+  function queuePan(dx, dy) { panDX += dx; panDY += dy; setRotating(true); scheduleGesture(); }
+  function cancelRotAnim() { if (rotAnimId) { try { cancelAnimationFrame(rotAnimId); } catch (e) {} rotAnimId = 0; } }
+  function stopRotAnim() {
+    cancelRotAnim();
+    if (gestRaf) { try { cancelAnimationFrame(gestRaf); } catch (e) {} gestRaf = 0; }
+    panDX = 0; panDY = 0; rotPendingApply = false; rotWant = rotDeg;
+  }
   function animateRot(target, ms) {
     stopRotAnim();
     var from = rotDeg, delta = normDeg(target - from);
     if (Math.abs(delta) < 0.05) { applyRot(target); return; }
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ms = 0;
     if (!ms) { applyRot(from + delta); return; }
+    setRotating(true);
     var t0 = 0;
     function step(ts) {
       if (!t0) t0 = ts;
@@ -1202,10 +1346,11 @@
       var e = 1 - Math.pow(1 - p, 3);
       applyRot(from + delta * e);
       if (p < 1) rotAnimId = requestAnimationFrame(step);
-      else { rotAnimId = 0; applyRot(target); }
+      else { rotAnimId = 0; applyRot(target); endRotatingSoon(); }
     }
     rotAnimId = requestAnimationFrame(step);
   }
+  /* 회전 상태 팬 (screen px → 컨테이너 px 로 회전 보정 · rAF당 1회만 호출됨) */
   function panScreen(dx, dy) {
     if (!map || !mapReady) return;
     var th = rotDeg * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
@@ -1223,6 +1368,7 @@
       touchPan = null;
       var a = e.touches[0], b = e.touches[1];
       twistState = { a: touchAngle(a, b), mx: (a.clientX + b.clientX) / 2, my: (a.clientY + b.clientY) / 2 };
+      setRotating(true);
     } else if (e.touches.length === 1 && isRotated()) {
       twistState = null;
       touchPan = { lastX: e.touches[0].clientX, lastY: e.touches[0].clientY, sx: e.touches[0].clientX, sy: e.touches[0].clientY, moved: false };
@@ -1241,14 +1387,14 @@
       twistState.a = ang;
       var dmx = mx - twistState.mx, dmy = my - twistState.my;
       twistState.mx = mx; twistState.my = my;
-      if (da) { stopRotAnim(); applyRot(rotDeg + da * 180 / Math.PI); }
-      if ((dmx || dmy) && isRotated()) panScreen(dmx, dmy);
+      if (da) { cancelRotAnim(); requestRot(rotWant + da * 180 / Math.PI); }
+      if ((dmx || dmy) && (isRotated() || rotPendingApply)) queuePan(dmx, dmy);
     } else if (e.touches.length === 1 && touchPan && isRotated()) {
       var t = e.touches[0];
       var dx = t.clientX - touchPan.lastX, dy = t.clientY - touchPan.lastY;
       touchPan.lastX = t.clientX; touchPan.lastY = t.clientY;
       if (Math.hypot(t.clientX - touchPan.sx, t.clientY - touchPan.sy) > 6) touchPan.moved = true;
-      if (dx || dy) panScreen(dx, dy);
+      if (dx || dy) queuePan(dx, dy);
     }
   }
   function onTouchEnd(e) {
@@ -1264,6 +1410,7 @@
       twistState = null;
       if (touchPan && touchPan.moved) lastDragEndAt = Date.now();
       touchPan = null;
+      endRotatingSoon();
     }
   }
   function onPtrDown(e) {
@@ -1271,6 +1418,8 @@
     if (!viewEl || !viewEl.contains(e.target)) return;
     if (e.shiftKey) {
       mouseDrag = { mode: 'rot', px: e.clientX, py: e.clientY, lx: e.clientX, ly: e.clientY, last: null, moved: false };
+      // 회전 드래그 중에는 카카오 지도 자체 드래그를 꺼서 지도가 같이 밀리지 않게 한다
+      try { if (map && map.setDraggable) { map.setDraggable(false); rotDraggable = false; } } catch (err) {}
     } else if (isRotated()) {
       mouseDrag = { mode: 'pan', sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false };
     }
@@ -1284,6 +1433,7 @@
         mouseDrag.moved = true;
         mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
         document.body.classList.add('rot-dragging');
+        setRotating(true);
         e.preventDefault();
         return;
       }
@@ -1291,26 +1441,30 @@
       var mdx = e.clientX - mouseDrag.lx, mdy = e.clientY - mouseDrag.ly;
       mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
       var da = mdx * 0.5 + mdy * 0.12;
-      stopRotAnim();
-      applyRot(rotDeg + da);
+      cancelRotAnim();
+      requestRot(rotWant + da);
       e.preventDefault();
     } else if (mouseDrag.mode === 'pan') {
       if (!mouseDrag.moved) {
         if (Math.hypot(e.clientX - mouseDrag.sx, e.clientY - mouseDrag.sy) < 5) return;
         mouseDrag.moved = true;
         document.body.classList.add('rot-dragging');
+        setRotating(true);
       }
-      panScreen(e.clientX - mouseDrag.lx, e.clientY - mouseDrag.ly);
+      queuePan(e.clientX - mouseDrag.lx, e.clientY - mouseDrag.ly);
       mouseDrag.lx = e.clientX; mouseDrag.ly = e.clientY;
       e.preventDefault();
     }
   }
   function onPtrUp(e) {
     if (!mouseDrag || e.pointerType === 'touch') return;
+    if (mouseDrag.mode === 'rot') syncMapDraggable(true);
     if (mouseDrag.moved) { lastDragEndAt = Date.now(); scheduleViewport(180); }
     mouseDrag = null;
     document.body.classList.remove('rot-dragging');
+    endRotatingSoon();
   }
+
   function bindRotGestures() {
     viewEl = $('mapViewport');
     if (!viewEl) return;
@@ -1449,6 +1603,7 @@
     } else if (mode === 'saved') {
       renderSavedPane();
     }
+    updateScrollFade();
   }
   function setHomeSeg(seg) {
     homeSeg = seg === 'nation' ? 'nation' : 'near';
@@ -1535,39 +1690,67 @@
     if (tab === 'comments') { renderComments(); setActiveTab('report'); }
     if (tab === 'info') { updateSheetLive(Date.now()); setActiveTab('map'); }
     var body = $('sheetBody'); if (body) body.scrollTop = 0;
+    updateScrollFade();
   }
   function initSheetDrag() {
     var grip = $('sheetGrip');
     if (!grip) return;
+    var drag = null;
+    function applyDragHeight(h) {
+      sheetEl.style.setProperty('--sheet-h', h + 'px');
+      document.documentElement.style.setProperty('--sheet-h', h + 'px');
+    }
     grip.addEventListener('pointerdown', function (e) {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      sheetDrag = { id: e.pointerId, sy: e.clientY, h: sheetEl.getBoundingClientRect().height, moved: false };
+      var cur = sheetEl.getBoundingClientRect().height;
+      drag = {
+        id: e.pointerId, sy: e.clientY, h: cur, target: cur, moved: false,
+        y: e.clientY, t: (window.performance && performance.now) ? performance.now() : Date.now(), v: 0, raf: 0
+      };
       try { grip.setPointerCapture(e.pointerId); } catch (err) {}
       document.body.classList.add('sheet-dragging');
     });
     grip.addEventListener('pointermove', function (e) {
-      if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
-      var dy = e.clientY - sheetDrag.sy;
-      if (!sheetDrag.moved && Math.abs(dy) < 6) return;
-      sheetDrag.moved = true;
-      var nh = clampNum(sheetDrag.h - dy, sheetHeightFor('min'), isSheetFullPx() + 40);
-      sheetEl.style.setProperty('--sheet-h', nh + 'px');
-      document.documentElement.style.setProperty('--sheet-h', nh + 'px');
+      if (!drag || e.pointerId !== drag.id) return;
+      var dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.abs(dy) < 6) return;
+      drag.moved = true;
+      var now = (window.performance && performance.now) ? performance.now() : Date.now();
+      var dt = Math.max(1, now - drag.t);
+      var inst = (e.clientY - drag.y) / dt;          // px/ms · 음수 = 위로(펼침)
+      drag.v = drag.v * 0.55 + inst * 0.45;          // 손가락 속도 평활
+      drag.y = e.clientY; drag.t = now;
+      drag.target = clampNum(drag.h - dy, sheetHeightFor('min'), isSheetFullPx() + 40);
+      if (!drag.raf) {
+        drag.raf = requestAnimationFrame(function () {
+          if (!drag) return;
+          drag.raf = 0;
+          applyDragHeight(Math.round(drag.target));
+        });
+      }
     });
     function end(e) {
-      if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+      if (!drag || e.pointerId !== drag.id) return;
+      var d = drag;
+      if (d.raf) { try { cancelAnimationFrame(d.raf); } catch (err) {} d.raf = 0; }
+      drag = null;
       document.body.classList.remove('sheet-dragging');
-      if (sheetDrag.moved) {
-        var cur = sheetEl.getBoundingClientRect().height;
+      if (d.moved) {
+        var cur = d.target;
+        var v = d.v || 0;
+        // 놓는 순간 속도까지 반영한 예상 높이로 스냅을 고른다 (가볍게 튕겨도 다음 단으로 넘어감)
+        var proj = clampNum(cur - v * 180, sheetHeightFor('min'), sheetHeightFor('full'));
         var snaps = ['min', 'mid', 'full'], best = 'mid', bd = Infinity;
-        snaps.forEach(function (s) { var d = Math.abs(sheetHeightFor(s) - cur); if (d < bd) { bd = d; best = s; } });
+        snaps.forEach(function (sn) {
+          var dd = Math.abs(sheetHeightFor(sn) - proj);
+          if (dd < bd) { bd = dd; best = sn; }
+        });
         applySheetSnap(best);
         lastDragEndAt = Date.now();
       } else {
         applySheetSnap(sheetSnap === 'min' ? 'mid' : (sheetSnap === 'mid' ? 'full' : 'min'));
         lastDragEndAt = Date.now();
       }
-      sheetDrag = null;
     }
     grip.addEventListener('pointerup', end);
     grip.addEventListener('pointercancel', end);
@@ -1774,6 +1957,9 @@
   }
   function setBadge(el, cls, label) {
     if (!el) return;
+    var bk = cls + '|' + label;
+    if (el._bk === bk) return;   // 같은 배지면 DOM을 다시 만들지 않는다 (250ms 틱마다 재생성 방지)
+    el._bk = bk;
     el.className = 'meas-badge ' + cls;
     clearNode(el);
     var ico = ce('span', 'mb-ico');
@@ -1810,8 +1996,8 @@
     var st = stateAt(cfg, now);
     var b = boardStage(it, st, now);
     var board = $('board');
-    board.dataset.stage = b.stage;
-    board.dataset.phase = b.phase;
+    setData(board, 'stage', b.stage);
+    setData(board, 'phase', b.phase);
     board.classList.toggle('stale', it.locked && !it.demo && itemState(it) === 'stale');
     var stageTxt;
     if (it.locked) {
@@ -1825,7 +2011,7 @@
     setText($('shCount'), b.count);
     setText($('shNext'), b.next);
     setText($('shSub'), b.sub);
-    $('soonBadge').hidden = !b.soon;
+    setHidden($('soonBadge'), !b.soon);
 
     var badgeCls, badgeLabel, meta;
     if (it.locked) {
@@ -2337,7 +2523,8 @@
   }
   function nearbyCandidates() {
     var seen = {}, arr = [];
-    Object.keys(markersByCode).forEach(function (code) {
+    // 지금 화면에 보여야 하는 지역(desiredCodes)만 — 캐시로 남아 있는 화면 밖 지역은 제외한다
+    desiredCodes.forEach(function (code) {
       var e = markersByCode[code];
       if (!e) return;
       e.items.forEach(function (it) { if (!seen[it.id]) { seen[it.id] = 1; arr.push(it); } });
@@ -2374,6 +2561,10 @@
   function updateNearbyList() {
     var listEl = $('nearList');
     if (!listEl) return;
+    // 내 주변 목록이 화면에 없을 때(상세 시트·전국 탭 등)는 DOM을 만들지 않고 표시만 남겨 둔다
+    var paneNearEl = $('paneNear');
+    if (!(sheetMode === 'home' && homeSeg === 'near') || !paneNearEl || paneNearEl.hidden) { nearDirty = true; return; }
+    nearDirty = false;
     syncNearFilterUI();
     var subEl = $('nearSub');
     var dateEl = $('nearDate');
@@ -2411,8 +2602,15 @@
       }
       scored.sort(function (a, b) { return a.d - b.d; });
     }
-    var pane = $('paneNear');
+    var pane = paneNearEl;
     var sc = pane ? pane.scrollTop : 0;
+    var sigParts = [];
+    for (var si = 0; si < scored.length && si < 10; si++) {
+      sigParts.push(scored[si].item.id + ':' + Math.round(scored[si].d) + '|' + itemState(scored[si].item) + (favs[scored[si].item.id] ? 'f' : ''));
+    }
+    var nearKey = (rFocus ? rFocus.code : '') + '/' + nearFilter + '/' + (origin && origin.hasPos ? 'p' : 'c') + '/' + items.length + '/' + scored.length + '/' + sigParts.join(',');
+    if (nearKey === nearSig) return;
+    nearSig = nearKey;
     clearNode(listEl);
     if (!items.length) {
       var loading = !!(rFocus && !shardCache.has(rFocus.code) && !shardFailed[rFocus.code]);
@@ -2438,6 +2636,7 @@
       }
       listEl.appendChild(box);
       if (pane) pane.scrollTop = sc;
+      updateScrollFade();
       return;
     }
     if (!scored.length) {
@@ -2455,6 +2654,7 @@
       box2.appendChild(acts2);
       listEl.appendChild(box2);
       if (pane) pane.scrollTop = sc;
+      updateScrollFade();
       return;
     }
     scored.slice(0, 10).forEach(function (x, idx) {
@@ -2485,6 +2685,7 @@
       listEl.appendChild(card);
     });
     if (pane) pane.scrollTop = sc;
+    updateScrollFade();
   }
   function updateNationPane() {
     var statsEl = $('nationStats');
@@ -2587,6 +2788,7 @@
         });
       }
     }
+    updateScrollFade();
   }
   function renderSavedPane() {
     var wrap = $('savedList');
@@ -2740,10 +2942,37 @@
           selectItem(item.id, { pan: true });
         });
       })(it);
-      try { m.setImage(getMarkerImage(it, itemState(it), false)); m.setZIndex(1); } catch (e) {}
+      var stv = itemState(it);
+      try { m.setImage(getMarkerImage(it, stv, false)); m.setZIndex(1); m._krVk = stv + (favs[it.id] ? '|f' : ''); } catch (e) {}
       LIVE.markers[it.id] = m;
     });
     if (viewMode === 'shards') rebuildActiveMarkers();
+    else if (mapReady) refreshOverviewLive();
+  }
+  /* 개요(버블) 모드에서 실시간 레이어 마커를 새로 만든 뒤 클러스터에 다시 붙인다 */
+  function refreshOverviewLive() {
+    if (!clusterer || viewMode !== 'overview') return;
+    var drop = [], dropIds = {};
+    for (var i = 0; i < activeItems.length; i++) {
+      if (activeItems[i].vehicleLive || activeItems[i].pedLive) { drop.push(activeMarkers[i]); dropIds[activeItems[i].id] = 1; }
+    }
+    if (drop.length) {
+      try { clusterer.removeMarkers(drop); } catch (e) {}
+      var keepItems = [], keepMarkers = [];
+      for (var k = 0; k < activeItems.length; k++) {
+        if (dropIds[activeItems[k].id]) continue;
+        keepItems.push(activeItems[k]); keepMarkers.push(activeMarkers[k]);
+      }
+      activeItems = keepItems; activeMarkers = keepMarkers;
+      Object.keys(dropIds).forEach(function (id) { delete activeIds[id]; delete markers[id]; });
+    }
+    var before = activeMarkers.length;
+    addLiveOverlayMarkers();
+    var added = activeMarkers.slice(before);
+    if (added.length) {
+      try { clusterer.addMarkers(added); } catch (e) {}
+      updateMarkerStates();
+    }
   }
   function startLiveLayer() {
     if (!LIVE.enabled || LIVE.started) return;
@@ -2864,8 +3093,8 @@
     var b = liveBoard(it, now);
     var stale = itemState(it) === 'stale';
     var board = $('board');
-    board.dataset.stage = b.stage;
-    board.dataset.phase = b.phase;
+    setData(board, 'stage', b.stage);
+    setData(board, 'phase', b.phase);
     board.classList.toggle('stale', stale);
     var pk = liveHighlight(it, now);
     var stageTxt;
@@ -2876,7 +3105,7 @@
     setText($('shCount'), b.count);
     setText($('shNext'), b.next);
     setText($('shSub'), b.sub);
-    $('soonBadge').hidden = true;
+    setHidden($('soonBadge'), true);
     if (stale) {
       setBadge($('shBadge'), 'stale', '연동 지연');
       setText($('shMeta'), '마지막 수신 ' + fmtWhen(it.apiLastAt || now) + ' · 응답 지연 중(마지막 값 표시) · 보행신호 아님(직진·좌회전 기준) · 수정 불가');
@@ -2937,7 +3166,7 @@
     if (!b) return;
     var it = selectedId ? itemById[selectedId] : null;
     var inPed = LIVE.enabled && ((!!(it && it.pedLive)) || (!!filt.pedlive && !(it && it.vehicleLive)));
-    var inLive = LIVE.enabled && !inPed && ((!!(it && it.vehicleLive)) || (!!filt.live && viewMode === 'shards' && (!!markersByCode['31140'] || focusCode === '31140')));
+    var inLive = LIVE.enabled && !inPed && ((!!(it && it.vehicleLive)) || (!!filt.live && viewMode === 'shards' && (desiredCodes.indexOf('31140') >= 0 || focusCode === '31140')));
     var inDemo = !LIVE.enabled && ((!!(it && it.demo)) || (!!filt.live && focusCode === '31140'));
     var show = (inPed || inLive || inDemo) && !liveBannerHidden;
     b.hidden = !show;
@@ -3031,7 +3260,8 @@
           selectItem(item.id, { pan: true });
         });
       })(it);
-      try { m.setImage(getMarkerImage(it, itemState(it), false)); m.setZIndex(1); } catch (e) {}
+      var stp = itemState(it);
+      try { m.setImage(getMarkerImage(it, stp, false)); m.setZIndex(1); m._krVk = stp + (favs[it.id] ? '|f' : ''); } catch (e) {}
       PED.markers[it.id] = m;
     });
     if (filt.pedlive) rebuildActiveMarkers();
@@ -3137,13 +3367,13 @@
     var stale = stt === 'stale';
     var pk = pedHighlight(it, now);
     var phase = pk && pk.state === 'go' ? 'green' : 'red';
-    board.dataset.stage = 'live';
-    board.dataset.phase = phase;
+    setData(board, 'stage', 'live');
+    setData(board, 'phase', phase);
     board.classList.toggle('stale', stale);
     var stageTxt, nextTxt, countTxt;
     var sub = '보행신호 참고용 · 실제 신호등과 차량 정지 여부를 눈으로 확인' + (stale ? ' · 연동 지연' : '');
     if (stt === 'idle') {
-      board.dataset.phase = 'red';
+      setData(board, 'phase', 'red');
       stageTxt = it.apiFetching ? '실시간 조회 중…' : '실시간 조회 준비';
       countTxt = '—';
       nextTxt = it.apiFetching ? '서울 T-Data에 지금 신호를 묻는 중' : '탭하면 이 교차로를 실시간 조회해요';
@@ -3167,7 +3397,7 @@
     setText($('shCount'), countTxt);
     setText($('shNext'), nextTxt);
     setText($('shSub'), sub);
-    $('soonBadge').hidden = true;
+    setHidden($('soonBadge'), true);
     if (stt === 'idle') {
       setBadge($('shBadge'), 'demo', it.apiFetching ? '실시간 조회 중…' : '실시간 조회 전');
       setText($('shMeta'), (it.apiErr === 'DAILY_LIMIT' ? '오늘 조회 한도(' + SEOUL_PED_DAILY_MAX + '회)를 다 썼어요 · 내일 다시 조회 · ' : '서울 T-Data 10381 · ') + '로그인해도 수정 불가');
@@ -3317,14 +3547,20 @@
       for (var i = 0; i < activeItems.length; i++) if (activeItems[i].id === hudItemId) { active = true; break; }
     }
     if (!it || !active) {
-      var next = pickHudItem();
+      var ogn = originInfo();
+      var pkey = activeItems.length + '|' + (activeItems[0] ? activeItems[0].id : '') + '|' + (activeItems.length ? activeItems[activeItems.length - 1].id : '') + '|' +
+        (ogn ? ogn.lat.toFixed(4) + ',' + ogn.lon.toFixed(4) : '') + '|' +
+        (filt.ped ? 1 : 0) + (filt.sig ? 1 : 0) + (filt.live ? 1 : 0) + (filt.pedlive ? 1 : 0) + (filt.nosig ? 1 : 0);
+      var next;
+      if (!favOnly && pkey === hudPickKey) next = hudPickId ? itemById[hudPickId] : null;
+      else { next = pickHudItem(); hudPickKey = pkey; hudPickId = next ? next.id : null; }
       hudItemId = next ? next.id : null;
       it = next;
     }
-    if (!it) { el.hidden = true; return; }
+    if (!it) { setData(el, 'kind', ''); el.hidden = true; return; }
     el.hidden = false;
     // 아이콘 구분: 차량신호(울산)는 신호등 아이콘, 보행신호는 보행자 아이콘
-    el.dataset.kind = it.vehicleLive ? 'vehicle' : 'ped';
+    setData(el, 'kind', it.vehicleLive ? 'vehicle' : 'ped');
     var hudLabel = it.vehicleLive ? ('가장 가까운 실시간 차량신호 ' + (it.title || '') + ' · 탭하면 상세 열기')
       : (it.pedLive ? ('가장 가까운 실시간 보행신호 ' + (it.title || '') + ' · 탭하면 상세 열기')
         : ('가장 가까운 보행신호 ' + (it.title || '') + ' · 탭하면 상세 열기'));
@@ -4184,7 +4420,6 @@
     updateSignalHudTick();
     if (LIVE.enabled) liveStaleSweep(now);
     updateAssistCtxTick(now);
-    updateScrollFade();
   }
   var lastCtxTick = 0;
   function updateAssistCtxTick(now) {
@@ -4440,14 +4675,15 @@
       var a = Math.atan2(e.clientY - cmpDrag.cy, e.clientX - cmpDrag.cx);
       var da = normDeg((a - cmpDrag.a) * 180 / Math.PI);
       cmpDrag.a = a;
-      stopRotAnim();
-      applyRot(rotDeg - da);
+      cancelRotAnim();
+      requestRot(rotWant - da);
       e.preventDefault();
     });
     function cmpEnd(e) {
       if (!cmpDrag || e.pointerId !== cmpDrag.id) return;
       if (cmpDrag.moved) lastDragEndAt = Date.now();
       cmpDrag = null;
+      endRotatingSoon();
     }
     rotBtn.addEventListener('pointerup', cmpEnd);
     rotBtn.addEventListener('pointercancel', cmpEnd);
@@ -4658,8 +4894,11 @@
       var it = selectedId ? itemById[selectedId] : null;
       return {
         mapReady: mapReady, indexLoaded: !!INDEX, viewMode: viewMode, level: map && map.getLevel ? map.getLevel() : null,
+        centerLat: (map && map.getCenter) ? (function () { try { return +map.getCenter().getLat().toFixed(7); } catch (e) { return null; } })() : null,
+        centerLng: (map && map.getCenter) ? (function () { try { return +map.getCenter().getLng().toFixed(7); } catch (e) { return null; } })() : null,
+        markerLayerScoped: !!markerLayer,
         activeCount: activeItems.length, bubbleCount: bubbles.length,
-        loadedCodes: Object.keys(markersByCode), shardCache: shardCache.size,
+        loadedCodes: desiredCodes.filter(function (c) { return !!markersByCode[c]; }), shardCache: shardCache.size,
         selectedId: selectedId, sheetOpen: sheetOpen, tab: sheetTab, sheetSnap: sheetSnap, sheetMode: sheetMode,
         homeSeg: homeSeg, nearFilter: nearFilter, focusCode: focusCode,
         rotDeg: rotDeg, searchOpen: searchOpen, assistOpen: assistOpen,
