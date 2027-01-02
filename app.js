@@ -3420,6 +3420,8 @@
     frTarget: '', frView: '', routePick: '', busy: '',
     inviteRef: '', _inviteBusy: false, lastPingViewed: null
   };
+  /* 지도 위 친구 위치 핀(CustomOverlay) + 하단 배너 상태 */
+  var friendPin = { overlay: null, el: null, labelLeft: null, timer: 0, token: 0, pingId: null, lat: null, lon: null, nick: '', expiresAt: '', expiresMs: 0 };
   var commRemoteTimer = 0, commRemoteTables = {};
 
   function commErrIsSqlMissing(res) {
@@ -3445,6 +3447,7 @@
     comm.likes = {}; comm.likesAt = {}; comm.likesLoading = {};
     comm.lookup = { code: '', busy: false, state: 'idle', user: null, msg: '' };
     comm.frTarget = ''; comm.frView = ''; comm.routePick = ''; comm.busy = '';
+    clearFriendPingMarker();
   }
   function commAfterChange() {
     if (sheetMode === 'my') { renderTrustCard(); renderCommunityFriends(); }
@@ -3727,6 +3730,7 @@
       ((rs[0] && rs[0].data) || []).concat((rs[1] && rs[1].data) || []).forEach(function (r) { if (r && r.id != null) map[r.id] = r; });
       comm.pings = Object.keys(map).map(function (k) { return map[k]; });
       comm.pingsAt = Date.now(); comm.pingsLoaded = true;
+      frSyncViewedPing();
       commAfterChange(); return true;
     }, function () { comm.pingsLoading = false; comm.pingsAt = 0; commAfterChange(); return false; });
   }
@@ -4096,14 +4100,141 @@
       renderCommunityFriends();
     }, function () { comm.busy = ''; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); renderCommunityFriends(); });
   }
+  /* ── 친구가 보낸 위치: 지도 위 커스텀 핀 + 하단 배너(friendPingBanner) ── */
+  function frNickOfPing(p) { return commFriendNick(p && p.user_id) || '친구'; }
+  function frFmtAway(lat, lon) {
+    if (!lastPos || !isNum(lastPos.lat) || !isNum(lastPos.lon)) return '';
+    var d = haversine(lastPos.lat, lastPos.lon, lat, lon);
+    if (!isFinite(d) || d < 0) return '';
+    if (d < 1000) return '약 ' + Math.max(10, Math.round(d / 10) * 10) + 'm';
+    return '약 ' + (d / 1000).toFixed(1) + 'km';
+  }
+  function frLeftLabel(expMs) {
+    var ms = expMs - Date.now();
+    if (!(ms > 0)) return '만료됨';
+    return Math.ceil(ms / 60000) + '분 남음';
+  }
+  function frPingTick() {
+    if (!friendPin.pingId) return;
+    if (!(friendPin.expiresMs > Date.now())) {
+      clearFriendPingMarker();
+      toast('친구 위치 공유가 만료됐어요');
+      return;
+    }
+    var left = frLeftLabel(friendPin.expiresMs);
+    if (friendPin.labelLeft) setText(friendPin.labelLeft, left);
+    var t = $('fpbTitle');
+    if (t) setText(t, friendPin.nick + '님 위치 · ' + left);
+    var sub = $('fpbSub');
+    if (sub) {
+      var away = frFmtAway(friendPin.lat, friendPin.lon);
+      if (away) { sub.hidden = false; setText(sub, '내 위치에서 ' + away); }
+      else { sub.hidden = true; setText(sub, ''); }
+    }
+  }
+  function clearFriendPingMarker() {
+    friendPin.token++;
+    if (friendPin.timer) { clearInterval(friendPin.timer); friendPin.timer = 0; }
+    try { if (friendPin.overlay) friendPin.overlay.setMap(null); } catch (e) {}
+    friendPin.overlay = null; friendPin.el = null; friendPin.labelLeft = null;
+    friendPin.pingId = null; friendPin.lat = null; friendPin.lon = null; friendPin.nick = ''; friendPin.expiresAt = ''; friendPin.expiresMs = 0;
+    var b = $('friendPingBanner');
+    if (b) { b.hidden = true; b.removeAttribute('data-ping'); }
+    comm.lastPingViewed = null;
+  }
+  function frShowFriendPing(p, lat, lon, nick) {
+    friendPin.pingId = p.id; friendPin.lat = lat; friendPin.lon = lon; friendPin.nick = nick;
+    friendPin.expiresAt = p.expires_at; friendPin.expiresMs = Date.parse(p.expires_at) || 0;
+    friendPin.labelLeft = null;
+
+    /* 1) 지도 위 핀: CustomOverlay(펄스 링 + 배지 + 말풍선 라벨 · zIndex 90으로 신호 마커보다 위) */
+    if (mapReady && map && window.kakao && kakao.maps && kakao.maps.CustomOverlay) {
+      try {
+        var el = ce('div', 'fr-pin');
+        el.setAttribute('data-ping-id', String(p.id));
+        el.setAttribute('aria-hidden', 'true');
+        var lb = ce('div', 'fr-pin-label');
+        lb.appendChild(ce('span', 'fpl-nick', nick + '님 위치'));
+        lb.appendChild(ce('span', 'fpl-dot', ' · '));
+        friendPin.labelLeft = ce('span', 'fpl-left', frLeftLabel(friendPin.expiresMs));
+        lb.appendChild(friendPin.labelLeft);
+        var body = ce('div', 'fr-pin-body');
+        body.appendChild(ce('span', 'fr-pin-ring'));
+        body.appendChild(ce('span', 'fr-pin-ring d2'));
+        body.appendChild(ce('span', 'fr-pin-badge', String(nick || '친').slice(0, 1)));
+        el.appendChild(lb); el.appendChild(body); el.appendChild(ce('span', 'fr-pin-tail'));
+        var ov = new kakao.maps.CustomOverlay({
+          position: new kakao.maps.LatLng(lat, lon), content: el,
+          xAnchor: 0.5, yAnchor: 1, zIndex: 90, clickable: false
+        });
+        ov.setMap(map);
+        friendPin.overlay = ov; friendPin.el = el;
+        /* 오버레이 래퍼가 마커 레이어 아래 깔리지 않게 z-index를 올린다 (내 위치 파란 점과 같은 방식) */
+        try {
+          var pn = el.parentElement, hop = 0;
+          while (pn && hop < 4 && pn.id !== 'map') {
+            var stl = pn.getAttribute && (pn.getAttribute('style') || '');
+            if (stl.indexOf('position: absolute') >= 0) pn.style.zIndex = '95';
+            pn = pn.parentElement; hop++;
+          }
+        } catch (e) {}
+      } catch (e) { friendPin.overlay = null; friendPin.el = null; friendPin.labelLeft = null; }
+    }
+
+    /* 2) 지도 위 하단 배너 */
+    var b = $('friendPingBanner');
+    if (b) {
+      b.hidden = false; b.setAttribute('data-ping', String(p.id));
+      var t = $('fpbTitle'); if (t) t.textContent = nick + '님 위치 · ' + frLeftLabel(friendPin.expiresMs);
+      var sub = $('fpbSub');
+      var away = frFmtAway(lat, lon);
+      if (sub) {
+        if (away) { sub.hidden = false; sub.textContent = '내 위치에서 ' + away; }
+        else { sub.hidden = true; sub.textContent = ''; }
+      }
+    }
+    if (friendPin.timer) clearInterval(friendPin.timer);
+    friendPin.timer = setInterval(frPingTick, 1000);
+  }
+  /* 친구가 공유를 꺼서 핑이 사라지면(목록 새로고침) 열려 있던 핀·배너도 자동 해제 */
+  function frSyncViewedPing() {
+    if (!friendPin.pingId) return;
+    var found = null;
+    for (var i = 0; i < comm.pings.length; i++) {
+      if (String(comm.pings[i].id) === String(friendPin.pingId) && commPingValid(comm.pings[i])) { found = comm.pings[i]; break; }
+    }
+    if (!found) { clearFriendPingMarker(); return; }
+    var ne = Date.parse(found.expires_at);
+    if (isFinite(ne) && ne !== friendPin.expiresMs) { friendPin.expiresMs = ne; friendPin.expiresAt = found.expires_at; frPingTick(); }
+  }
+  function frFriendPingAgain() {
+    if (!friendPin.pingId || !isNum(friendPin.lat) || !isNum(friendPin.lon)) return;
+    try { if (mapReady && map && map.relayout) map.relayout(); } catch (e) {}
+    try {
+      var lv = (map && map.getLevel) ? map.getLevel() : null;
+      centerMapOnPoint(friendPin.lat, friendPin.lon, (lv == null || lv > 5) ? 3 : null);
+    } catch (e) {}
+  }
   function frViewPingOnMap(p) {
     if (!p) return;
     var lat = +p.lat, lon = +p.lon;
     if (!isNum(lat) || !isNum(lon)) return;
-    comm.lastPingViewed = { id: p.id, lat: lat, lon: lon };
+    var expMs = Date.parse(p.expires_at);
+    if (!isFinite(expMs) || expMs <= Date.now()) { toast('만료된 위치예요'); return; }
+    if (p.active === false) { toast('친구가 위치 공유를 꺼서 볼 수 없어요'); return; }
+    var nick = frNickOfPing(p);
+    clearFriendPingMarker();
+    var token = friendPin.token;
+    comm.lastPingViewed = { id: p.id, lat: lat, lon: lon, nick: nick, expiresAt: p.expires_at };
     backToHomeSheet('min');
-    setTimeout(function () { try { centerMapOnPoint(lat, lon, 4); } catch (e) {} }, 80);
-    toast('친구가 보낸 위치를 지도에 표시했어요 · ' + commFmtLeft(p.expires_at));
+    toast('친구가 보낸 위치를 지도에 표시했어요 · ' + frLeftLabel(expMs));
+    /* 시트가 접힘(min) 높이로 다 내려온 뒤(≈0.28s) 지도 크기를 다시 잡고 핀을 그린다 */
+    setTimeout(function () {
+      if (token !== friendPin.token) return;
+      try { if (mapReady && map && map.relayout) map.relayout(); } catch (e) {}
+      try { centerMapOnPoint(lat, lon, 3); } catch (e) {}
+      frShowFriendPing(p, lat, lon, nick);
+    }, 320);
   }
 
   /* ── 댓글 공감(👍 맞아요) · 신뢰 추천 ── */
@@ -8606,6 +8737,8 @@
     $('assistClose').addEventListener('click', closeAssist);
     $('signalHud').addEventListener('click', function () { if (hudItemId) selectItem(hudItemId, { pan: true }); });
     $('liveBannerClose').addEventListener('click', function () { liveBannerHidden = true; updateLiveBanner(); });
+    $('fpbAgain').addEventListener('click', frFriendPingAgain);
+    $('fpbClose').addEventListener('click', function () { clearFriendPingMarker(); });
     $('nearInfo').addEventListener('click', function (e) {
       e.stopPropagation();
       var open = $('infoPop').hidden;
@@ -12979,6 +13112,16 @@
       };
     },
     communityReload: function () { return loadCommunity(true); },
+    /* 검증용: 지도 위 친구 위치 핀·배너 상태 */
+    friendPin: function () {
+      var b = $('friendPingBanner');
+      return {
+        active: !!friendPin.overlay, pingId: friendPin.pingId, lat: friendPin.lat, lon: friendPin.lon, nick: friendPin.nick,
+        expiresAt: friendPin.expiresAt, banner: !!(b && !b.hidden), title: $('fpbTitle') ? $('fpbTitle').textContent : '',
+        sub: ($('fpbSub') && !$('fpbSub').hidden) ? $('fpbSub').textContent : '', timer: !!friendPin.timer,
+        pinLabel: friendPin.el ? friendPin.el.textContent : '', viewed: comm.lastPingViewed
+      };
+    },
     openMy: function () { handleBottomTab('my'); return true; },
     walk: function () { return walkSummary(); },
     walkRaw: function () { return walkLoad(); },

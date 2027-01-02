@@ -767,6 +767,17 @@
   <div id="pinBar" class="pin-bar" role="group" aria-label="고정한 신호 남은 초" hidden></div>
 </div>
 
+<!-- ─────────── 지도 위: 친구가 보낸 위치 배너 (친구 위치 보기 중 표시 · 만료되면 자동 해제) ─────────── -->
+<div id="friendPingBanner" class="friend-ping-banner" role="status" aria-live="polite" hidden>
+  <span class="fpb-ico" aria-hidden="true">📍</span>
+  <div class="fpb-txt">
+    <b id="fpbTitle" class="fpb-title">친구 위치</b>
+    <span id="fpbSub" class="fpb-sub" hidden></span>
+  </div>
+  <button type="button" id="fpbAgain" class="fpb-again">다시 보기</button>
+  <button type="button" id="fpbClose" class="fpb-close" aria-label="친구 위치 닫기">× 닫기</button>
+</div>
+
 <!-- ─────────── 내 길: 가는 길 안내 HUD · 지도 위치 찍기 바 · 장소/길 편집 모달 ─────────── -->
 <section id="navHud" class="nav-hud" role="status" aria-live="polite" hidden>
   <div class="nh-row1">
