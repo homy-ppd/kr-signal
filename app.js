@@ -28,13 +28,45 @@
   var AI_HELP_MAX_CTX = 2000;     // Worker context 상한(≤2,000자)
   var AI_HELP_TURNS = 4;          // Worker history 최근 4턴
   var AI_HELP_LS = 'kr_ai_help';
+  /* ─────────── 업데이트 소식(What's New) · 신규 온보딩 가이드 ───────────
+     · 추후 업데이트할 때는 APP_VERSION 과 CHANGELOG 맨 앞 항목만 바꾸면
+       이전 버전을 본 기존 사용자에게 자동으로 「업데이트 소식」이 뜬다.
+     · 저장은 localStorage 뿐(DB 변경 0): kr_seen_app_ver · kr_onboarding_done · kr_onboarding_done_<uid> */
+  var APP_VERSION = '2027.01.02';
+  var CHANGELOG = [
+    {
+      ver: '2027.01.02', title: '실제 도로 길안내 · 커뮤니티 · 내 문의',
+      items: [
+        { ico: '🛣️', title: '실제 도로 보행 길안내 & AI 길 추천', desc: '건물을 가로지르지 않는 진짜 도보 경로와 후보 비교, AI 추천까지 알려 드려요.', go: 'trips', goLabel: '내 길 열기' },
+        { ico: '🌦️', title: '날씨 연동 자동 속도 보정 & 1초 출발 카드', desc: '눈·비·한파엔 걸음 속도를 자동 보정하고, 언제 나가면 좋을지 1초 카드로 알려 드려요.', go: 'trips', goLabel: '내 길 열기' },
+        { ico: '🔊', title: '음성·진동 코칭 HUD', desc: '폰을 안 보고 걸어도 60m 앞과 신호 전환 5초 전을 음성·진동으로 알려 드려요.', go: 'trips', goLabel: '내 길 열기' },
+        { ico: '🤝', title: '신뢰 회원 · 활동 배지 · 친구 추가 · 길/한시적 위치 공유', desc: '친구 코드로 친구를 맺고 내 길과 잠깐의 위치를 안전하게 나눠요.', go: 'my', goLabel: 'MY 열기' },
+        { ico: '💬', title: '내 문의 수정·삭제 · 운영팀 답장 실시간 알림', desc: '보낸 문의를 직접 고치고 지우고, 답장이 오면 빨간 배지로 바로 알려 드려요.', go: 'tickets', goLabel: '내 문의 보기' }
+      ]
+    },
+    {
+      ver: '2027.01.01', title: '전국 보행신호 지도 개편',
+      items: [
+        { ico: '🗺️', title: '전국 16개 시도 · 253개 지역', desc: '', go: 'map', goLabel: '지도 보기' },
+        { ico: '🔎', title: '4칩 필터 · 신호 코드 검색 · 지번 배지', desc: '', go: 'map', goLabel: '지도 보기' }
+      ]
+    },
+    {
+      ver: '2026.12.31', title: '실시간 연동 · 측정 도우미',
+      items: [
+        { ico: '🚦', title: '서울 보행신호 실시간 연동 · 5초 전 알림', desc: '' },
+        { ico: '🤖', title: '초록불 도우미 AI · 내 문의 접수', desc: '', go: 'assist', goLabel: '도우미 열기' }
+      ]
+    }
+  ];
   /* 신호 수정·제보 같은 쓰기 작업은 로그인한 사람만 — 비로그인 저장을 막고 안내하는 문구 */
   var LOGIN_REQUIRED_MSG = '로그인해야 신호를 수정하고 모두에게 공유할 수 있어요';
   var LOCK_DEMO_FRESH_MS = 9000;  // 데모 신호의 마지막 수신 시각(로드 시점 기준)
   var LS = {
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
     act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_', meta: 'kr_sigmeta',
-    posProp: 'kr_pos_prop', tkRead: 'kr_tk_read'
+    posProp: 'kr_pos_prop', tkRead: 'kr_tk_read',
+    seenVer: 'kr_seen_app_ver', obDone: 'kr_onboarding_done', obDoneUid: 'kr_onboarding_done_'
   };
   var VIS = { live: '#03C75A', stale: '#F59E0B', measured: '#03C75A', example: '#8B95A1', nosig: '#C4CCD4', demo: '#4E5968' };
 
@@ -1883,6 +1915,8 @@
     if (lm && !lm.hidden) lm.hidden = true;
     if (nm && !nm.hidden) nm.hidden = true;
     if (gm && !gm.hidden) gm.hidden = true;
+    if (GUIDE.obOpen) closeOnboarding();
+    if (GUIDE.wnOpen) closeWhatsNew();
     if (assistOpen) {
       assistOpen = false;
       if ($('assistPanel')) $('assistPanel').hidden = true;
@@ -5008,7 +5042,7 @@
   }
   function syncModalClass() {
     var nm = $('noticeModal');
-    var any = !$('loginModal').hidden || !$('profileModal').hidden || !!(nm && !nm.hidden) || !!($('gwModal') && !$('gwModal').hidden);
+    var any = !$('loginModal').hidden || !$('profileModal').hidden || !!(nm && !nm.hidden) || !!($('gwModal') && !$('gwModal').hidden) || GUIDE.obOpen || GUIDE.wnOpen;
     document.body.classList.toggle('modal-open', any);
   }
   function openProfile() {
@@ -7812,7 +7846,10 @@
         else if (comm.inviteRef) toast('친구 초대 코드가 있어요 · 로그인하면 자동으로 친구 요청이 생겨요');
       }).catch(function () {});
       sb.auth.onAuthStateChange(function (ev, session) {
-        if (session && session.user) setCloudUser(session.user);
+        if (session && session.user) {
+          setCloudUser(session.user);
+          if (ev === 'SIGNED_IN') guideMaybeAccountOnboarding(session.user, 520);
+        }
         else { auth.user = null; auth.nick = ''; resetMyTickets(); commReset(); updateAuthUI(); }
       });
       cloudStart();
@@ -8084,6 +8121,10 @@
         setCloudUser(session.user);
         if (seq !== loginSeq) return;
         closeLoginModal();
+        if (guideMaybeAccountOnboarding(session.user, 420)) {
+          toast(loginMode === 'up' ? '회원가입 완료 · 이메일은 비공개예요' : '로그인했어요 · 이메일은 비공개예요');
+          return;
+        }
         toast('로그인했어요 · 이메일은 비공개예요');
         openProfile();
       } else {
@@ -8131,6 +8172,8 @@
     if (except !== 'profile') closeProfile();
     if (except !== 'login') closeLoginModal();
     if (except !== 'notice') closeNotice();
+    if (except !== 'onboard') closeOnboarding();
+    if (except !== 'whatsnew') closeWhatsNew();
     if (except !== 'ticket' && except !== 'assist') { /* noop */ }
   }
   function setInfoPop(open) {
@@ -8578,9 +8621,15 @@
       if (assistOpen && !(t.closest && (t.closest('#assistPanel') || t.closest('#assistBtn')))) closeAssist();
     }, true);
 
-    // 키보드 Escape
+    // 키보드 Escape · 온보딩 좌우 화살표
     document.addEventListener('keydown', function (e) {
+      if (GUIDE.obOpen && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === 'ArrowRight') { e.preventDefault(); obGo(GUIDE.obIndex + 1); return; }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); obGo(GUIDE.obIndex - 1); return; }
+      }
       if (e.key !== 'Escape') return;
+      if (GUIDE.obOpen) { closeOnboarding(); return; }
+      if (GUIDE.wnOpen) { closeWhatsNew(); return; }
       if (cmtEdit) { cancelCommentEdit(); return; }
       if (cmtDel) { cancelDeleteComment(); return; }
       if (tkEdit) { cancelTicketEdit(); return; }
@@ -8645,6 +8694,375 @@
     syncOnline();
   }
 
+  /* ─────────── 업데이트 소식(What's New) · 신규 온보딩 가이드 ───────────
+     · 순수 localStorage 기반(DB 변경 0).
+     · 자동 표시 우선순위: 신규 온보딩 먼저 → What's New. 같은 화면에 팝업 2개는 절대 동시에 띄우지 않는다.
+     · ?signal= 공유 링크로 바로 진입하면 자동 팝업을 띄우지 않는다(지도 보기 방해 금지).
+     · ?ref= 초대 링크 진입 시에는 What's New 자동 표시를 미룬다. */
+  var GUIDE = {
+    obOpen: false, wnOpen: false, obIndex: 0, obAuto: false, obSlides: 4,
+    obCloseTimer: 0, wnCloseTimer: 0, drag: null,
+    urlSignal: false, urlRef: false, scheduled: false, bootChecked: false,
+    accountQueuedUid: '', accountTimer: 0, onboardUid: ''
+  };
+  function guideGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function guideSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function guideSeenVer() { return guideGet(LS.seenVer) || ''; }
+  function guideDeviceDone() { return guideGet(LS.obDone) === '1'; }
+  function guideUidDone(uid) { return !!(uid && guideGet(LS.obDoneUid + uid) === '1'); }
+  function guideCurUid() { return (auth && auth.user && auth.user.id) ? String(auth.user.id) : ''; }
+  /* 기존에 앱을 써 본 기록이 있는지 (첫 방문 판정 — 길·보정·댓글·즐겨찾기·프로필 등) */
+  function guideHasRecord() {
+    try {
+      if (favs && Object.keys(favs).length) return true;
+      if (profile && (profile.named || profile.nick)) return true;
+      var skip = {};
+      skip[LS.seenVer] = 1; skip[LS.obDone] = 1;
+      skip['kr_invite_ref'] = 1; skip['kr_invite_done'] = 1; skip['kr_seoulped_calls'] = 1; skip['kr_ai_help'] = 1; skip['kr_tk_read'] = 1;
+      skip['kr_gw_pace'] = 1; skip['kr_gw_sound'] = 1; skip['kr_gw_notify'] = 1; skip['kr_gw_wxpace'] = 1;
+      skip['kr_gw_voice'] = 1; skip['kr_gw_vib'] = 1; skip['kr_gw_quick'] = 1; skip['kr_gw_last'] = 1; skip['kr_gw_ai'] = 1; skip['kr_gw_wx'] = 1;
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf('kr_') !== 0) continue;
+        if (skip[k] || k.indexOf(LS.obDoneUid) === 0) continue;
+        if (k === LS.favs || k === LS.profile || k === LS.act || k === LS.tickets || k === LS.posProp || k === LS.meta) {
+          var v = readJson(k, null);
+          if (v == null) continue;
+          if (Array.isArray(v)) { if (v.length) return true; continue; }
+          if (typeof v === 'object') { if (Object.keys(v).length) return true; continue; }
+          return true;
+        }
+        if (k === 'kr_gw_places' || k === 'kr_gw_routes') {
+          var arr = readJson(k, []);
+          if (Array.isArray(arr) && arr.length) return true;
+          continue;
+        }
+        // 빈 댓글·제보 캐시(단순 조회로도 생김)는 기록으로 치지 않음
+        if (k.indexOf(LS.cmt) === 0 || k.indexOf(LS.reports) === 0) {
+          var ca = readJson(k, null);
+          if (Array.isArray(ca) && ca.length) return true;
+          continue;
+        }
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function refreshGuideBadges() {
+    var unseen = guideSeenVer() !== APP_VERSION;
+    ['myWhatsNewVer', 'ipWhatsNewVer'].forEach(function (id) {
+      var el = $(id); if (!el) return;
+      el.textContent = 'v' + APP_VERSION;
+      el.classList.toggle('new', unseen);
+    });
+    ['myWhatsNew', 'ipWhatsNew'].forEach(function (id) {
+      var el = $(id); if (el) el.classList.toggle('unseen', unseen);
+    });
+    var wv = $('wnVer'); if (wv) wv.textContent = 'v' + APP_VERSION;
+  }
+
+  /* ── 업데이트 소식(What's New) ── */
+  function renderWhatsNew() {
+    var body = $('wnBody'); if (!body) return;
+    clearNode(body);
+    var latest = CHANGELOG[0] || { items: [] };
+    var wv = $('wnVer'); if (wv) wv.textContent = 'v' + APP_VERSION;
+    var sub = $('wnSub'); if (sub) sub.textContent = (latest.title ? latest.title + ' · ' : '') + '새로 생긴 기능을 알려 드려요.';
+    var list = ce('div', 'wn-list');
+    (latest.items || []).forEach(function (it) {
+      var card = ce('div', 'wn-item');
+      var row = ce('div', 'wn-row');
+      var ic = ce('span', 'wn-ico', it.ico || '✨'); ic.setAttribute('aria-hidden', 'true');
+      var tx = ce('div', 'wn-txt');
+      tx.appendChild(ce('b', 'wn-item-t', it.title));
+      if (it.desc) tx.appendChild(ce('p', 'wn-item-d', it.desc));
+      row.appendChild(ic); row.appendChild(tx);
+      card.appendChild(row);
+      if (it.go) {
+        var jb = ce('button', 'wn-jump', (it.goLabel || '바로 가기') + ' ›');
+        jb.type = 'button'; jb.setAttribute('data-go', it.go);
+        card.appendChild(jb);
+      }
+      list.appendChild(card);
+    });
+    body.appendChild(list);
+    var old = CHANGELOG.slice(1);
+    if (old.length) {
+      var tg = ce('button', 'wn-old-toggle', '이전 업데이트 ' + old.length + '개 보기 ▾');
+      tg.type = 'button'; tg.id = 'wnOldToggle';
+      body.appendChild(tg);
+      var wrap = ce('div', 'wn-old-wrap'); wrap.id = 'wnOldWrap'; wrap.hidden = true;
+      old.forEach(function (ver) {
+        var box = ce('div', 'wn-old');
+        var hd = ce('div', 'wn-old-head');
+        hd.appendChild(ce('span', 'wn-old-ver', 'v' + ver.ver));
+        hd.appendChild(ce('b', 'wn-old-title', ver.title || ''));
+        box.appendChild(hd);
+        (ver.items || []).forEach(function (it) {
+          var li = ce('div', 'wn-old-item');
+          var oi = ce('span', 'wn-old-ico', it.ico || '•'); oi.setAttribute('aria-hidden', 'true');
+          li.appendChild(oi);
+          li.appendChild(ce('span', 'wn-old-name', it.title));
+          if (it.go) {
+            var g = ce('button', 'wn-old-go', it.goLabel || '보기');
+            g.type = 'button'; g.setAttribute('data-go', it.go);
+            li.appendChild(g);
+          }
+          box.appendChild(li);
+        });
+        wrap.appendChild(box);
+      });
+      body.appendChild(wrap);
+    }
+    body.scrollTop = 0;
+  }
+  function guideHideModal(m, timerKey) {
+    clearTimeout(GUIDE[timerKey]);
+    m.classList.add('closing');
+    GUIDE[timerKey] = setTimeout(function () {
+      m.hidden = true;
+      m.classList.remove('closing');
+    }, 190);
+  }
+  function openWhatsNew(opts) {
+    opts = opts || {};
+    var m = $('wnModal'); if (!m) return;
+    if (GUIDE.obOpen) closeOnboarding({ mark: false });
+    closeTransient('whatsnew');
+    clearTimeout(GUIDE.wnCloseTimer);
+    renderWhatsNew();
+    m.classList.remove('closing');
+    m.hidden = false;
+    GUIDE.wnOpen = true;
+    syncModalClass();
+    refreshGuideBadges();
+  }
+  function closeWhatsNew(opts) {
+    opts = opts || {};
+    var m = $('wnModal'); if (!m || !GUIDE.wnOpen) return;
+    GUIDE.wnOpen = false;
+    if (opts.mark !== false) guideSet(LS.seenVer, APP_VERSION);
+    refreshGuideBadges();
+    guideHideModal(m, 'wnCloseTimer');
+    syncModalClass();
+    if (opts.go) guideRunAction(opts.go);
+  }
+  function guidePrimaryGo() {
+    var it = (CHANGELOG[0] && CHANGELOG[0].items) || [];
+    for (var i = 0; i < it.length; i++) if (it[i].go) return it[i].go;
+    return '';
+  }
+
+  /* ── 신규 온보딩 가이드 (4단계 스와이프 카드) ── */
+  function obRender() {
+    var track = $('obTrack'); if (!track) return;
+    var n = GUIDE.obSlides, idx = Math.max(0, Math.min(n - 1, GUIDE.obIndex));
+    GUIDE.obIndex = idx;
+    track.style.transform = 'translateX(' + (-idx * 100) + '%)';
+    var dots = $('obDots') ? $('obDots').children : [];
+    for (var i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i === idx);
+    var slides = track.children;
+    for (var j = 0; j < slides.length; j++) slides[j].setAttribute('aria-hidden', j === idx ? 'false' : 'true');
+    var last = idx >= n - 1;
+    var prev = $('obPrev'), next = $('obNext'), browse = $('obBrowse'), start = $('obStart');
+    if (prev) prev.hidden = last || idx === 0;
+    if (next) next.hidden = last;
+    if (browse) browse.hidden = !last;
+    if (start) start.hidden = !last;
+    var m = $('obModal');
+    if (m) {
+      var h = m.querySelector('.ob-slide[data-ob="' + idx + '"] h2');
+      if (h && h.id) m.setAttribute('aria-labelledby', h.id);
+    }
+  }
+  function obGo(i) {
+    var n = GUIDE.obSlides, next = Math.max(0, Math.min(n - 1, i));
+    GUIDE.obIndex = next;
+    obRender();
+  }
+  function openOnboarding(opts) {
+    opts = opts || {};
+    var m = $('obModal'); if (!m) return;
+    if (GUIDE.wnOpen) closeWhatsNew({ mark: false });
+    closeTransient('onboard');
+    clearTimeout(GUIDE.obCloseTimer);
+    GUIDE.obIndex = 0; GUIDE.obAuto = !!opts.auto; GUIDE.obOpen = true; GUIDE.drag = null;
+    GUIDE.onboardUid = opts.uid ? String(opts.uid) : '';
+    m.classList.remove('closing');
+    m.hidden = false;
+    var track = $('obTrack'); if (track) track.style.transition = '';
+    obRender();
+    syncModalClass();
+    try { m.querySelector('.guide-card').focus({ preventScroll: true }); } catch (e) {}
+  }
+  function guideOnboardingDoneMark() {
+    var uid = guideCurUid() || GUIDE.onboardUid || '';
+    guideSet(LS.obDone, '1');
+    if (uid) guideSet(LS.obDoneUid + uid, '1');
+    GUIDE.onboardUid = '';
+    if (!guideHasRecord()) guideSet(LS.seenVer, APP_VERSION);   // 새 사용자에게는 What's New 가 뒤따라 뜨지 않게
+    refreshGuideBadges();
+  }
+  function closeOnboarding(opts) {
+    opts = opts || {};
+    var m = $('obModal'); if (!m || !GUIDE.obOpen) return;
+    GUIDE.obOpen = false; GUIDE.drag = null;
+    if (opts.mark !== false) guideOnboardingDoneMark();
+    guideHideModal(m, 'obCloseTimer');
+    syncModalClass();
+    if (opts.go) guideRunAction(opts.go);
+  }
+  function guideRunAction(go) {
+    if (!go) return;
+    if (go === 'trips') { gwOpenTripsSheet(); return; }
+    if (go === 'my') { handleBottomTab('my'); return; }
+    if (go === 'tickets') { openMyTickets(); return; }
+    if (go === 'assist') { handleBottomTab('map'); openAssist(); return; }
+    if (go === 'map') { handleBottomTab('map'); return; }
+  }
+  /* 스와이프(포인터 드래그) — 좌우로 밀어 단계 이동 */
+  function obDragStart(e) {
+    if (!GUIDE.obOpen) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    var vp = $('obViewport'), track = $('obTrack');
+    if (!vp || !track) return;
+    GUIDE.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, lock: '', w: Math.max(1, vp.offsetWidth) };
+    try { vp.setPointerCapture(e.pointerId); } catch (err) {}
+    track.style.transition = 'none';
+  }
+  function obDragMove(e) {
+    var d = GUIDE.drag;
+    if (!d || e.pointerId !== d.id) return;
+    var dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.lock) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      d.lock = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+    }
+    if (d.lock !== 'x') return;
+    if (e.cancelable) e.preventDefault();
+    d.dx = dx;
+    var track = $('obTrack'); if (!track) return;
+    var edge = (GUIDE.obIndex <= 0 && dx > 0) || (GUIDE.obIndex >= GUIDE.obSlides - 1 && dx < 0);
+    var shift = edge ? dx * 0.3 : dx;
+    track.style.transform = 'translateX(calc(' + (-GUIDE.obIndex * 100) + '% + ' + shift + 'px))';
+  }
+  function obDragEnd(e) {
+    var d = GUIDE.drag;
+    if (!d || e.pointerId !== d.id) return;
+    GUIDE.drag = null;
+    var track = $('obTrack'); if (track) track.style.transition = '';
+    if (d.lock === 'x' && Math.abs(d.dx) > 44) {
+      if (d.dx < 0) obGo(GUIDE.obIndex + 1); else obGo(GUIDE.obIndex - 1);
+    } else {
+      obRender();
+    }
+  }
+  /* 자동 표시: 완전 첫 방문이면 온보딩 먼저, 아니면 기존 사용자에게 What's New 1회 */
+  function guideInitUrl() {
+    try {
+      var s = location.search || '';
+      GUIDE.urlSignal = /[?&](?:signal|id)=/.test(s);
+      GUIDE.urlRef = /[?&]ref=/.test(s);
+    } catch (e) {}
+  }
+  function guideAnyBlockingModal() {
+    return !$('loginModal').hidden || !$('profileModal').hidden || !$('noticeModal').hidden || !$('gwModal').hidden || GUIDE.obOpen || GUIDE.wnOpen;
+  }
+  function guideAutoCheck() {
+    if (GUIDE.bootChecked) return;
+    GUIDE.bootChecked = true;
+    if (GUIDE.urlSignal) return;                                  // ?signal= 공유 링크: 지도 보기 방해 금지
+    if (!$('appError').hidden) return;                             // 지도 오류 화면 위에는 띄우지 않음
+    if (guideAnyBlockingModal()) return;                           // 다른 모달과 겹치지 않게
+    var hasRec = guideHasRecord();
+    var deviceDone = guideDeviceDone();
+    var seen = guideSeenVer();
+    var existing = hasRec || !!seen;                              // 앱 기록이 있거나 이전 버전을 본 적이 있으면 기존 사용자
+    if (!deviceDone && !existing) { openOnboarding({ auto: true }); return; }     // ① 완전 첫 방문 → 온보딩 먼저
+    if (seen !== APP_VERSION && existing && !GUIDE.urlRef) openWhatsNew({ auto: true });   // ② 기존 사용자
+  }
+  function guideScheduleAuto() {
+    if (GUIDE.scheduled) return;
+    GUIDE.scheduled = true;
+    guideInitUrl();
+    GUIDE.bootChecked = false;
+    var tries = 0;
+    (function waitReady() {
+      var b = $('boot');
+      if (b && !b.hidden && tries++ < 100) { setTimeout(waitReady, 80); return; }
+      setTimeout(guideAutoCheck, 800);
+    })();
+  }
+  /* 새 로그인 성공 직후: 이 계정이 아직 온보딩을 안 봤으면 1회 보여 준다 */
+  function guideMaybeAccountOnboarding(u, delay) {
+    if (!u || !u.id) return false;
+    var uid = String(u.id);
+    if (guideUidDone(uid)) return false;
+    if (GUIDE.accountQueuedUid === uid) return true;
+    GUIDE.accountQueuedUid = uid;
+    clearTimeout(GUIDE.accountTimer);
+    GUIDE.accountTimer = setTimeout(function () {
+      if (GUIDE.accountQueuedUid !== uid) return;
+      GUIDE.accountQueuedUid = '';
+      if (guideUidDone(uid)) return;
+      openOnboarding({ auto: true, uid: uid });
+    }, delay == null ? 420 : delay);
+    return true;
+  }
+  function guideState() {
+    var title = '';
+    try {
+      var cur = document.querySelector('#obTrack .ob-slide[data-ob="' + GUIDE.obIndex + '"] h2');
+      if (cur) title = cur.textContent;
+    } catch (e) {}
+    var uid = guideCurUid();
+    return {
+      appVersion: APP_VERSION, seenVer: guideSeenVer(), deviceDone: guideDeviceDone(),
+      hasRecord: guideHasRecord(), urlSignal: GUIDE.urlSignal, urlRef: GUIDE.urlRef,
+      wnOpen: GUIDE.wnOpen, obOpen: GUIDE.obOpen, obIndex: GUIDE.obIndex, obAuto: GUIDE.obAuto, obTitle: title,
+      uid: uid, uidDone: uid ? guideUidDone(uid) : false,
+      wnVer: $('wnVer') ? $('wnVer').textContent : '',
+      wnItemCount: document.querySelectorAll('#wnBody .wn-item').length
+    };
+  }
+  function guideBindUI() {
+    on($('wnOk'), 'click', function () { closeWhatsNew(); });
+    on($('wnClose'), 'click', function () { closeWhatsNew(); });
+    on($('wnBackdrop'), 'click', function () { closeWhatsNew(); });
+    on($('wnGo'), 'click', function () { closeWhatsNew({ go: guidePrimaryGo() }); });
+    on($('wnBody'), 'click', function (e) {
+      var t = e.target;
+      var tg = t && t.closest ? t.closest('#wnOldToggle') : null;
+      if (tg) {
+        var wrap = $('wnOldWrap'); if (!wrap) return;
+        wrap.hidden = !wrap.hidden;
+        tg.textContent = wrap.hidden ? ('이전 업데이트 ' + (CHANGELOG.length - 1) + '개 보기 ▾') : '이전 업데이트 접기 ▴';
+        return;
+      }
+      var b = t && t.closest ? t.closest('[data-go]') : null;
+      if (!b) return;
+      closeWhatsNew({ go: b.getAttribute('data-go') });
+    });
+    on($('obSkip'), 'click', function () { closeOnboarding(); });
+    on($('obBackdrop'), 'click', function () { closeOnboarding(); });
+    on($('obPrev'), 'click', function () { obGo(GUIDE.obIndex - 1); });
+    on($('obNext'), 'click', function () { obGo(GUIDE.obIndex + 1); });
+    on($('obBrowse'), 'click', function () { closeOnboarding({ go: 'map' }); });
+    on($('obStart'), 'click', function () { closeOnboarding({ go: 'trips' }); });
+    on($('myWhatsNew'), 'click', function () { openWhatsNew(); });
+    on($('myOnboard'), 'click', function () { openOnboarding(); });
+    on($('ipWhatsNew'), 'click', function () { setInfoPop(false); openWhatsNew(); });
+    on($('ipOnboard'), 'click', function () { setInfoPop(false); openOnboarding(); });
+    var vp = $('obViewport');
+    if (vp) {
+      vp.addEventListener('pointerdown', obDragStart);
+      vp.addEventListener('pointermove', obDragMove, { passive: false });
+      vp.addEventListener('pointerup', obDragEnd);
+      vp.addEventListener('pointercancel', obDragEnd);
+    }
+    refreshGuideBadges();
+  }
+
   /* ─────────── 부팅 ─────────── */
   function boot() {
     sheetEl = $('sheet');
@@ -8696,6 +9114,8 @@
         applySheetSnap(sheetSnap === 'min' ? 'mid' : (sheetSnap === 'mid' ? 'full' : 'min'));
       }
     });
+    guideBindUI();
+    guideScheduleAuto();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
@@ -11413,6 +11833,7 @@
         savedOrigin: savedOrigin,
         subTitle: $('subTitle') ? $('subTitle').textContent : '',
         noticeOpen: $('noticeModal') ? !$('noticeModal').hidden : false,
+        guide: guideState(),
         cmtEditing: cmtEdit ? cmtEdit.id : null,
         cmtDeleting: cmtDel ? cmtDel.id : null,
         commentNotice: commentNotice || '',
@@ -11601,6 +12022,12 @@
     },
     communityReload: function () { return loadCommunity(true); },
     openMy: function () { handleBottomTab('my'); return true; },
+    guide: function () { return guideState(); },
+    openWhatsNew: function () { openWhatsNew(); return true; },
+    closeWhatsNew: function (opts) { closeWhatsNew(opts || {}); return true; },
+    openOnboarding: function (opts) { openOnboarding(opts || {}); return true; },
+    closeOnboarding: function (opts) { closeOnboarding(opts || {}); return true; },
+    obGo: function (i) { obGo(i); return GUIDE.obIndex; },
     toggleLike: function (cid) { toggleCommentLike(cid); return true; },
     endorse: function (uid) { endorseAuthor(uid); return true; },
     search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); },

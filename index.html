@@ -128,6 +128,10 @@
     <li><i class="ip-dot indigo" aria-hidden="true"></i><span><b>내 길</b> 도로 경로: OpenStreetMap 보행 라우팅(FOSSGIS · ODbL) · 길 위 30m 안의 보행신호만 자동 매칭 · 날씨: Open-Meteo (무료·키 없음)</span></li>
     <li><i class="ip-dot slate" aria-hidden="true"></i><span>두 손가락 비틀기(모바일) · Shift+드래그(PC)로 360° 회전 · 나침반 탭 = 정북</span></li>
   </ul>
+  <div class="ip-guide-row">
+    <button type="button" class="ip-guide" id="ipWhatsNew"><span class="ig-l"><span class="ig-ico" aria-hidden="true">✨</span><b>업데이트 소식</b></span><span class="ver-badge" id="ipWhatsNewVer">v2027.01.02</span></button>
+    <button type="button" class="ip-guide" id="ipOnboard"><span class="ig-l"><span class="ig-ico" aria-hidden="true">🧭</span><b>사용법 다시 보기</b></span><span class="ig-go">4단계 가이드 ›</span></button>
+  </div>
   <div class="ip-sec-t">시도별 수록 현황</div>
   <div id="ipCoverage" class="ip-cov"></div>
   <p class="ip-gap" id="ipGap"></p>
@@ -333,6 +337,17 @@
       <button type="button" id="myActLive"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 13.5a9 9 0 0 1 15 0"/><path d="M7.6 16a5.2 5.2 0 0 1 8.8 0"/><circle cx="12" cy="18.6" r="1.5" fill="currentColor" stroke="none"/></svg></span>실시간</button>
       <button type="button" id="myActFav"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.3l2.66 5.66 6.14.76-4.54 4.23 1.19 6.07L12 16.98l-5.45 3.04 1.19-6.07L3.2 9.72l6.14-.76z"/></svg></span>즐겨찾기</button>
       <button type="button" id="myActAsk"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 5.4h14.8a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H10l-4.4 3.2v-3.2H4.6A1.6 1.6 0 0 1 3 15.2V7a1.6 1.6 0 0 1 1.6-1.6Z"/></svg></span>문의·제보</button>
+    </div>
+    <!-- 업데이트 소식 · 사용법 다시 보기 -->
+    <div class="my-guide-row">
+      <button type="button" class="my-guide" id="myWhatsNew">
+        <span class="mg-top"><span class="mg-ico" aria-hidden="true">✨</span><b>업데이트 소식</b></span>
+        <span class="mg-bottom"><span class="ver-badge" id="myWhatsNewVer">v2027.01.02</span></span>
+      </button>
+      <button type="button" class="my-guide" id="myOnboard">
+        <span class="mg-top"><span class="mg-ico" aria-hidden="true">🧭</span><b>사용법 다시 보기</b></span>
+        <span class="mg-bottom"><span class="mg-sub">4단계 빠른 가이드</span></span>
+      </button>
     </div>
     <!-- 내 신뢰 등급 · 친구 코드 · 활동 배지 -->
     <section id="myTrustCard" class="my-trust" aria-label="내 신뢰 등급과 친구 코드">
@@ -739,6 +754,105 @@
     <button type="button" id="gwModalClose" class="lm-close" aria-label="닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <h2 id="gwmTitle" class="gwm-title">내 길</h2>
     <div id="gwModalBody" class="gwm-body"></div>
+  </div>
+</div>
+
+<!-- ─────────── 업데이트 소식 (What's New) — 새 버전을 처음 연 기존 사용자에게 1회 자동 표시 ─────────── -->
+<div id="wnModal" class="guide wn" role="dialog" aria-modal="true" aria-labelledby="wnTitle" hidden>
+  <div class="guide-backdrop" id="wnBackdrop"></div>
+  <div class="guide-card wn-card" role="document">
+    <div class="wn-head">
+      <div class="wn-top">
+        <span class="wn-kicker"><i aria-hidden="true"></i>WHAT'S NEW</span>
+        <span class="wn-ver" id="wnVer">v2027.01.02</span>
+      </div>
+      <h2 id="wnTitle">업데이트 소식</h2>
+      <p class="wn-sub" id="wnSub">이번 업데이트에서 새로 생긴 기능이에요.</p>
+      <button type="button" id="wnClose" class="lm-close" aria-label="업데이트 소식 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="wn-body" id="wnBody"></div>
+    <div class="wn-foot">
+      <button type="button" id="wnGo" class="wn-go">관련 기능 바로 가기 <span aria-hidden="true">›</span></button>
+      <button type="button" id="wnOk" class="wn-ok">확인</button>
+    </div>
+  </div>
+</div>
+
+<!-- ─────────── 신규 방문 · 첫 회원가입 온보딩 가이드 (4단계 스와이프 카드) ─────────── -->
+<div id="obModal" class="guide ob" role="dialog" aria-modal="true" aria-labelledby="obTitle0" hidden>
+  <div class="guide-backdrop" id="obBackdrop"></div>
+  <div class="guide-card ob-card" role="document" tabindex="-1">
+    <button type="button" id="obSkip" class="ob-skip">건너뛰기</button>
+    <div class="ob-viewport" id="obViewport">
+      <div class="ob-track" id="obTrack">
+        <section class="ob-slide" data-ob="0" aria-labelledby="obTitle0">
+          <div class="ob-art art1" aria-hidden="true">
+            <div class="a1-card">
+              <div class="a1-search"><span class="a1-lens"></span>지역 · 신호 코드 검색</div>
+              <div class="a1-chips"><i class="on">전체</i><i>신호 있음</i><i>실시간</i><i>확인 전</i></div>
+              <div class="a1-legend"><span class="a1-b live"><em></em>실시간 · 실제 연동</span><span class="a1-b ex"><em></em>예시 · 실측 전</span></div>
+            </div>
+          </div>
+          <span class="ob-step">1 / 4 · 지도</span>
+          <h2 id="obTitle0">지도에서 신호 보기</h2>
+          <ul class="ob-points">
+            <li><b>4칩 필터</b> — <b>전체 · 신호 있음 · 실시간 · 확인 전</b>으로 골라 볼 수 있어요.</li>
+            <li><b>신호 코드 검색</b> — 검색창에 신호 코드나 공유 링크를 붙여넣으면 바로 열려요.</li>
+            <li><b>배지 읽기</b> — 초록 <b>실시간</b>은 실제 연동, 회색 <b>예시</b>는 실측 전 예시값이에요.</li>
+          </ul>
+        </section>
+        <section class="ob-slide" data-ob="1" aria-labelledby="obTitle1" aria-hidden="true">
+          <div class="ob-art art2" aria-hidden="true">
+            <svg class="a2-svg" viewBox="0 0 300 128" preserveAspectRatio="none"><path d="M22 104 C 70 96, 72 34, 128 38 S 210 104, 268 30" fill="none" stroke="#34D399" stroke-width="2.6" stroke-dasharray="1 7" stroke-linecap="round"/><circle cx="22" cy="104" r="5" fill="#10B981"/><circle cx="128" cy="38" r="4.5" fill="#fff" stroke="#10B981" stroke-width="2.6"/><circle cx="268" cy="30" r="5" fill="#059669"/></svg>
+            <div class="a2-card"><span class="a2-tag">✨ AI 추천</span><b>신호 대기 적은 길</b><small>8분 · 보행신호 3곳</small></div>
+            <div class="a2-pills"><i>⏱ 1초 출발 카드</i><i>🔊 음성</i><i>📳 진동</i></div>
+          </div>
+          <span class="ob-step">2 / 4 · 내 길</span>
+          <h2 id="obTitle1">내 길 · 실제 도로 길안내</h2>
+          <ul class="ob-points">
+            <li><b>자주 가는 길 등록</b> — 출발·도착을 정하면 실제 도로를 따라가는 보행 경로와 <b>AI 길 추천</b>을 보여 드려요.</li>
+            <li><b>날씨 보정 · 1초 출발 카드</b> — 눈·비·한파엔 걸음 속도를 자동 보정하고, 언제 나가면 좋을지 알려 드려요.</li>
+            <li><b>음성·진동 코칭</b> — 걷는 동안 60m 앞과 신호 전환 5초 전을 소리와 진동으로 알려 드려요.</li>
+          </ul>
+        </section>
+        <section class="ob-slide" data-ob="2" aria-labelledby="obTitle2" aria-hidden="true">
+          <div class="ob-art art3" aria-hidden="true">
+            <div class="a3-code"><small>내 친구 코드</small><b>KR-U-8F2A</b></div>
+            <div class="a3-mask"><span class="a3-old">집</span><span class="a3-arrow">→</span><span class="a3-new">출발지</span></div>
+            <div class="a3-lock"><span aria-hidden="true">🔒</span>한시적 위치 · 이메일 비공개 · 상시 추적 0%</div>
+          </div>
+          <span class="ob-step">3 / 4 · 친구 · 안전</span>
+          <h2 id="obTitle2">친구 · 신뢰 회원 · 개인정보 보호</h2>
+          <ul class="ob-points">
+            <li><b>친구 코드</b> — 내 코드 <b>KR-U-XXXX</b>로 친구를 맺고, 신뢰 회원과 활동 배지가 쌓여요.</li>
+            <li><b>안전한 내 길 공유</b> — <b>집</b> 같은 민감한 이름은 <b>출발지</b>·<b>도착지</b>로 자동으로 가려요.</li>
+            <li><b>한시적 위치 알림</b> — 위치는 3분·15분·30분만 보내요. 이메일은 공개되지 않고 상시 추적은 없어요.</li>
+          </ul>
+        </section>
+        <section class="ob-slide" data-ob="3" aria-labelledby="obTitle3" aria-hidden="true">
+          <div class="ob-art art4" aria-hidden="true">
+            <div class="a4-chips"><span><i>✓</i>직접 실측</span><span><i>✓</i>현장 제보</span><span><i>✓</i>내 문의</span></div>
+            <div class="a4-ai"><span aria-hidden="true">✨</span><b>초록불 도우미</b><small>물어보면 바로 알려줘요</small></div>
+          </div>
+          <span class="ob-step">4 / 4 · 시작하기</span>
+          <h2 id="obTitle3">함께 만들어 가요</h2>
+          <ul class="ob-points">
+            <li><b>직접 실측</b> — 현장에서 신호 시간을 맞추면 모두에게 <b>주민 실측</b>으로 공유돼요.</li>
+            <li><b>현장 제보 · 내 문의</b> — 공사·고장 제보나 오류 문의는 MY 탭에서 확인할 수 있어요.</li>
+            <li><b>초록불 도우미</b> — 사용법이 궁금하면 상단 <b>✨ AI 도우미</b>에게 물어보세요.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+    <div class="ob-foot">
+      <div class="ob-dots" id="obDots" aria-hidden="true"><i class="on"></i><i></i><i></i><i></i></div>
+      <div class="ob-nav">
+        <button type="button" id="obPrev" class="ob-btn ghost" hidden>이전</button>
+        <button type="button" id="obNext" class="ob-btn primary">다음</button>
+        <button type="button" id="obBrowse" class="ob-btn ghost" hidden>지도 둘러보기</button>
+        <button type="button" id="obStart" class="ob-btn primary" hidden>내 길 만들어 보기</button>
+      </div>
+    </div>
   </div>
 </div>
 
