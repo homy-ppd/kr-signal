@@ -32,8 +32,16 @@
      · 추후 업데이트할 때는 APP_VERSION 과 CHANGELOG 맨 앞 항목만 바꾸면
        이전 버전을 본 기존 사용자에게 자동으로 「업데이트 소식」이 뜬다.
      · 저장은 localStorage 뿐(DB 변경 0): kr_seen_app_ver · kr_onboarding_done · kr_onboarding_done_<uid> */
-  var APP_VERSION = '2027.01.02';
+  var APP_VERSION = '2027.01.03';
   var CHANGELOG = [
+    {
+      ver: '2027.01.03', title: '오늘의 보행 리포트 · 고정 신호 핀 · 1탭 제보',
+      items: [
+        { ico: '📊', title: '오늘의 보행 리포트 & 연속 출석 스트릭', desc: '내 길 안내를 시작하고 초록불을 통과할 때마다 연속 일수·이번 주 안내·아낀 대기 시간이 자동으로 쌓여요.', go: 'my', goLabel: 'MY 열기' },
+        { ico: '📌', title: '자주 건너는 신호 1초 핀 카드 (최대 3개)', desc: '자주 건너는 신호를 고정하면 지도 상단에서 남은 초를 바로 보고, 눌러서 상세로 이동할 수 있어요.', go: 'map', goLabel: '지도 보기' },
+        { ico: '📝', title: '상세 시트 1탭 오류·변동 제보', desc: '‘실측이랑 달라요’·‘여기 신호 없음’을 누르면 유형·신호 ID·지역이 채워진 문의창이 열려요.', go: 'map', goLabel: '지도 보기' }
+      ]
+    },
     {
       ver: '2027.01.02', title: '실제 도로 길안내 · 커뮤니티 · 내 문의',
       items: [
@@ -66,7 +74,8 @@
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
     act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_', meta: 'kr_sigmeta',
     posProp: 'kr_pos_prop', tkRead: 'kr_tk_read',
-    seenVer: 'kr_seen_app_ver', obDone: 'kr_onboarding_done', obDoneUid: 'kr_onboarding_done_'
+    seenVer: 'kr_seen_app_ver', obDone: 'kr_onboarding_done', obDoneUid: 'kr_onboarding_done_',
+    walk: 'kr_walk_stats_v1', pins: 'kr_pinned_signals'
   };
   var VIS = { live: '#03C75A', stale: '#F59E0B', measured: '#03C75A', example: '#8B95A1', nosig: '#C4CCD4', demo: '#4E5968' };
 
@@ -2193,6 +2202,7 @@
     setText($('shJibun'), jibunTxt);
     setText($('shDist'), '');
     updateFavButton(it);
+    updatePinButton(it);
     renderLocBox(it);
     renderOfficial(it);
     renderLockNote(it);
@@ -5592,6 +5602,8 @@
     setText($('myFixN'), String(collectMyFixes().length));
     setText($('myCmtN'), String(collectMyComments().length));
     setText($('myFavN2'), String(Object.keys(favs).length));
+    renderWalkReport();
+    renderPinsCard();
     renderMyTickets();
     if (sb && auth.user) loadMyTickets(false);
     renderTrustCard();
@@ -7619,13 +7631,14 @@
     geoLocate(function (pos) { frame(pos); }, onFail);
   }
 
-  function openTicketForm(prefill) {
+  function openTicketForm(prefill, descText) {
     $('assistTicket').hidden = false;
     $('asTicketMsg').hidden = true;
     var it = selectedId ? itemById[selectedId] : null;
     var r = it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null);
     $('asTicketCtx').textContent = it ? ('대상: ' + it.id + ' · ' + (r ? r.label.replace(' (실시간 데모)', '') : '')) : ('대상: 선택한 신호 없음' + (r ? ' · ' + r.label.replace(' (실시간 데모)', '') : ''));
     if (prefill) $('asTicketType').value = prefill;
+    if (descText != null) $('asTicketDesc').value = String(descText).slice(0, 120);
     $('asTicketDesc').focus();
   }
   var ticketBusy = false;
@@ -8232,6 +8245,7 @@
     updateSignalHudTick();
     updateNearCounts(now);
     alertTick(now);
+    pinTick(now);
     gwTick(now);
     if (LIVE.enabled) liveStaleSweep(now);
     updateAssistCtxTick(now);
@@ -8561,6 +8575,10 @@
     $('alertBtn').addEventListener('click', toggleAlert);
     $('shClose').addEventListener('click', closeSheet);
     $('shFav').addEventListener('click', function () { if (selectedId) toggleFav(selectedId); });
+    $('shPin').addEventListener('click', function () { if (selectedId) togglePin(selectedId); });
+    $('shRepTime').addEventListener('click', function () { openReportPrefill('time'); });
+    $('shRepNone').addEventListener('click', function () { openReportPrefill('none'); });
+    $('myWalkGo').addEventListener('click', function () { gwOpenTripsSheet(); });
     $('shPosBtn').addEventListener('click', openPosPropose);
     $('posCancel').addEventListener('click', function () { closePosPropose(false); toast('위치 제안을 취소했어요'); });
     $('posSubmit').addEventListener('click', submitPosPropose);
@@ -8721,6 +8739,7 @@
       skip['kr_invite_ref'] = 1; skip['kr_invite_done'] = 1; skip['kr_seoulped_calls'] = 1; skip['kr_ai_help'] = 1; skip['kr_tk_read'] = 1;
       skip['kr_gw_pace'] = 1; skip['kr_gw_sound'] = 1; skip['kr_gw_notify'] = 1; skip['kr_gw_wxpace'] = 1;
       skip['kr_gw_voice'] = 1; skip['kr_gw_vib'] = 1; skip['kr_gw_quick'] = 1; skip['kr_gw_last'] = 1; skip['kr_gw_ai'] = 1; skip['kr_gw_wx'] = 1;
+      skip['kr_walk_stats_v1'] = 1; skip['kr_pinned_signals'] = 1;
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
         if (!k || k.indexOf('kr_') !== 0) continue;
@@ -9063,13 +9082,386 @@
     refreshGuideBadges();
   }
 
+  /* ─────────── 오늘의 보행 리포트 & 연속 출석 (kr_walk_stats_v1 · 100% localStorage) ───────────
+     · 지어낸 숫자 없음: 앱을 연 날(스트릭) · 내 길 안내 시작 횟수 · 안내로 아낀 대기(추정) · 초록불 통과만 누적한다.
+     · 서버로 아무것도 보내지 않는다(DB 변경 0). */
+  function walkLoad() {
+    var o = readJson(LS.walk, null);
+    if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
+    if (!Array.isArray(o.days)) o.days = [];
+    if (!o.byDay || typeof o.byDay !== 'object' || Array.isArray(o.byDay)) o.byDay = {};
+    return o;
+  }
+  function walkSave(o) { writeJson(LS.walk, o); }
+  function walkDayKey(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function walkTodayKey() { return walkDayKey(new Date()); }
+  function walkDayRec(o, k) {
+    var r = o.byDay[k];
+    if (!r || typeof r !== 'object') { r = {}; o.byDay[k] = r; }
+    r.starts = Math.max(0, Math.round(+r.starts || 0));
+    r.savedSec = Math.max(0, Math.round(+r.savedSec || 0));
+    r.passed = Math.max(0, Math.round(+r.passed || 0));
+    return r;
+  }
+  function walkRecordVisit() {
+    var o = walkLoad(), k = walkTodayKey();
+    if (o.days.indexOf(k) < 0) {
+      o.days.push(k); o.days.sort();
+      if (o.days.length > 400) o.days = o.days.slice(-400);
+    }
+    walkDayRec(o, k);
+    walkSave(o);
+  }
+  function walkStreak(o) {
+    var set = {};
+    (o.days || []).forEach(function (d) { if (d) set[String(d)] = 1; });
+    var cur = new Date(); cur.setHours(12, 0, 0, 0);
+    var k = walkDayKey(cur);
+    if (!set[k]) { cur.setDate(cur.getDate() - 1); k = walkDayKey(cur); if (!set[k]) return 0; }
+    var n = 0;
+    while (set[k] && n < 1000) { n++; cur.setDate(cur.getDate() - 1); k = walkDayKey(cur); }
+    return n;
+  }
+  function walkWeekStartKey() {
+    var d = new Date(); d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));   // 월요일 시작
+    return walkDayKey(d);
+  }
+  function walkSummary() {
+    var o = walkLoad(), ws = walkWeekStartKey(), tk = walkTodayKey();
+    var weekStarts = 0, totalSaved = 0, totalPassed = 0;
+    Object.keys(o.byDay).forEach(function (k) {
+      var r = o.byDay[k] || {};
+      if (k >= ws) weekStarts += Math.max(0, Math.round(+r.starts || 0));
+      totalSaved += Math.max(0, Math.round(+r.savedSec || 0));
+      totalPassed += Math.max(0, Math.round(+r.passed || 0));
+    });
+    var today = o.byDay[tk] || { starts: 0, savedSec: 0, passed: 0 };
+    return {
+      streak: walkStreak(o), weekStarts: weekStarts, savedSec: totalSaved, passed: totalPassed,
+      todayStarts: Math.max(0, Math.round(+today.starts || 0)),
+      todaySavedSec: Math.max(0, Math.round(+today.savedSec || 0)),
+      todayPassed: Math.max(0, Math.round(+today.passed || 0)),
+      activity: weekStarts + totalSaved + totalPassed, today: tk
+    };
+  }
+  function walkAddStart(savedWaitSec) {
+    var o = walkLoad(), r = walkDayRec(o, walkTodayKey());
+    r.starts += 1;
+    var s = Math.max(0, Math.round(+savedWaitSec || 0));
+    if (s > 0) r.savedSec += s;
+    walkSave(o);
+    walkRefreshUI();
+  }
+  function walkAddSaved(savedWaitSec) {
+    var s = Math.max(0, Math.round(+savedWaitSec || 0));
+    if (s <= 0) return;
+    var o = walkLoad(), r = walkDayRec(o, walkTodayKey());
+    r.savedSec += s;
+    walkSave(o);
+    walkRefreshUI();
+  }
+  function walkAddPassed() {
+    var o = walkLoad(), r = walkDayRec(o, walkTodayKey());
+    r.passed += 1;
+    walkSave(o);
+    walkRefreshUI();
+  }
+  function walkRefreshUI() { if (sheetMode === 'my') renderWalkReport(); }
+  function renderWalkReport() {
+    if (!$('myWalkReportCard')) return;
+    var s = walkSummary();
+    setText($('myWalkStreak'), '연속 ' + s.streak + '일');
+    setText($('myWalkStarts'), fmtN(s.weekStarts) + '회');
+    setText($('myWalkSaved'), '약 ' + fmtN(s.todaySavedSec) + '초');
+    setText($('myWalkPassed'), fmtN(s.todayPassed) + '회');
+    var empty = s.activity === 0;
+    var em = $('myWalkEmpty'); if (em) em.hidden = !empty;
+  }
+
+  /* ─────────── 자주 건너는 신호 1초 핀 (kr_pinned_signals · 최대 3개 · localStorage) ─────────── */
+  var PIN_MAX = 3;
+  function pinsLoad() {
+    var a = readJson(LS.pins, null);
+    if (!Array.isArray(a)) a = [];
+    var out = [], seen = {};
+    a.forEach(function (p) {
+      if (!p || !p.id || seen[p.id] || out.length >= PIN_MAX) return;
+      seen[p.id] = 1;
+      out.push({ id: String(p.id), title: String(p.title || '신호'), region: String(p.region || ''), lat: +p.lat || 0, lon: +p.lon || 0, addedAt: +p.addedAt || 0 });
+    });
+    return out;
+  }
+  function pinsSave(a) { writeJson(LS.pins, (a || []).slice(0, PIN_MAX)); }
+  function pinsList() { return pinsLoad(); }
+  function pinIsPinned(id) {
+    var a = pinsLoad();
+    for (var i = 0; i < a.length; i++) if (a[i].id === id) return true;
+    return false;
+  }
+  function updatePinButton(it) {
+    var b = $('shPin'), tx = $('shPinTxt');
+    if (!b || !it) return;
+    var on = pinIsPinned(it.id);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-label', on ? '지도 상단 고정 해제' : '이 신호를 지도 상단에 고정');
+    if (tx) tx.textContent = on ? '고정됨' : '고정';
+  }
+  function pinSyncUI() {
+    var it = selectedId ? itemById[selectedId] : null;
+    if (it) updatePinButton(it);
+    var bar = $('pinBar');
+    if (bar) bar._sig = '';   // gwQuickSync 가 다시 계산
+    gwQuickSync(true);
+    pinTick(Date.now());
+    if (sheetMode === 'my') renderPinsCard();
+  }
+  function unpinSignal(id) {
+    var a = pinsLoad();
+    var b = a.filter(function (p) { return p.id !== id; });
+    if (b.length === a.length) return false;
+    pinsSave(b);
+    toast('고정을 해제했어요');
+    pinSyncUI();
+    return true;
+  }
+  function togglePin(id) {
+    var a = pinsLoad();
+    for (var i = 0; i < a.length; i++) if (a[i].id === id) return unpinSignal(id);
+    var it = itemById[id];
+    if (!it) return false;
+    if (a.length >= PIN_MAX) {
+      toast('고정은 최대 ' + PIN_MAX + '개까지 할 수 있어요 · 하나를 해제한 뒤 다시 고정해 주세요');
+      return false;
+    }
+    a.push({ id: id, title: it.title || '신호', region: it.region || '', lat: it.lat, lon: it.lon, addedAt: Date.now() });
+    pinsSave(a);
+    rememberSig(it);
+    toast('지도 상단에 고정했어요 · 최대 ' + PIN_MAX + '개');
+    pinSyncUI();
+    return true;
+  }
+  /* 고정한 신호의 지금 남은 초: 실시간(서울 보행·울산 차량) / 주민 실측 / 예시를 구분해 돌려준다 */
+  function pinViewOf(pin, now) {
+    var it = itemById[pin.id];
+    var res = { stage: 'none', count: '—', src: 'none', srcLabel: '' };
+    if (!it) return res;
+    var stt = itemState(it);
+    if (it.vehicleLive) {
+      var lb = liveBoard(it, now), pkv = liveHighlight(it, now);
+      res.count = lb.count;
+      res.stage = !pkv ? 'none' : (pkv.state === 'go' ? 'green' : (pkv.state === 'clear' ? 'blink' : 'red'));
+      res.src = stt === 'stale' ? 'stale' : 'live';
+      res.srcLabel = stt === 'stale' ? '지연' : '실시간';
+      return res;
+    }
+    if (it.pedLive) {
+      if (stt === 'idle' && !it.live) { res.stage = 'none'; res.count = '—'; res.src = 'live'; res.srcLabel = '실시간'; return res; }
+      var pkp = pedHighlight(it, now);
+      res.count = (pkp && pkp.sec != null) ? String(pkp.sec) : '—';
+      res.stage = !pkp ? 'none' : (pkp.state === 'go' ? 'green' : (pkp.state === 'clear' ? 'blink' : 'red'));
+      res.src = stt === 'stale' ? 'stale' : 'live';
+      res.srcLabel = stt === 'stale' ? '지연' : '실시간';
+      return res;
+    }
+    if (!it.timer && !it.locked) {
+      res.src = stt === 'measured' ? 'measured' : 'example';
+      res.srcLabel = stt === 'measured' ? '실측' : '예시';
+      return res;
+    }
+    var st = stateAt(getCfg(it), now);
+    res.stage = st.stage;
+    res.count = String(Math.ceil(st.remainMs / 1000));
+    if (stt === 'measured') { res.src = 'measured'; res.srcLabel = '실측'; }
+    else if (stt === 'demo') { res.src = 'demo'; res.srcLabel = '예시'; }
+    else { res.src = 'example'; res.srcLabel = '예시'; }
+    return res;
+  }
+  function pinFillChip(b, pin, now) {
+    var v = pinViewOf(pin, now);
+    if (b.getAttribute('data-stage') !== v.stage) b.setAttribute('data-stage', v.stage);
+    if (b.getAttribute('data-src') !== v.src) b.setAttribute('data-src', v.src);
+    var cnt = b.querySelector('.pc-cnt');
+    if (cnt && cnt.textContent !== v.count) cnt.textContent = v.count;
+    var src = b.querySelector('.pc-src');
+    if (src && src.textContent !== v.srcLabel) src.textContent = v.srcLabel;
+    var name = b.querySelector('.pc-name');
+    if (name && pin.title && name.textContent !== pin.title) name.textContent = pin.title;
+    var al = (pin.title || '신호') + ' · ' + (v.count === '—' ? '남은 시간 확인 중' : '남은 초 ' + v.count + '초') + (v.srcLabel ? ' · ' + v.srcLabel : '') + ' · 눌러서 상세 열기';
+    if (b._al !== al) { b._al = al; b.setAttribute('aria-label', al); }
+  }
+  function pinFillRow(row, pin, now) {
+    var v = pinViewOf(pin, now);
+    if (row.getAttribute('data-stage') !== v.stage) row.setAttribute('data-stage', v.stage);
+    if (row.getAttribute('data-src') !== v.src) row.setAttribute('data-src', v.src);
+    var cnt = row.querySelector('.mp-cnt');
+    if (cnt && cnt.textContent !== v.count) cnt.textContent = v.count;
+    var src = row.querySelector('.mp-src');
+    if (src && src.textContent !== v.srcLabel) src.textContent = v.srcLabel;
+  }
+  function pinBarEnsure(pins) {
+    var bar = $('pinBar'); if (!bar) return;
+    var sig = pins.map(function (p) { return p.id + '|' + (p.title || ''); }).join(',');
+    if (bar._sig === sig) return;
+    bar._sig = sig;
+    clearNode(bar);
+    pins.forEach(function (p) {
+      var b = ce('button', 'pin-chip');
+      b.type = 'button';
+      b.setAttribute('data-pin', p.id);
+      b.setAttribute('data-stage', 'none');
+      var dot = ce('i', 'pc-dot'); dot.setAttribute('aria-hidden', 'true');
+      b.appendChild(dot);
+      b.appendChild(ce('span', 'pc-name', p.title || '신호'));
+      var num = ce('span', 'pc-num');
+      num.appendChild(ce('b', 'pc-cnt', '—'));
+      num.appendChild(ce('small', '', '초'));
+      b.appendChild(num);
+      b.appendChild(ce('span', 'pc-src', ''));
+      bar.appendChild(b);
+      pinFillChip(b, p, Date.now());
+    });
+  }
+  function pinTick(now) {
+    var pins = pinsLoad();
+    if (!pins.length) return;
+    var byId = {};
+    pins.forEach(function (p) { byId[p.id] = p; });
+    var bar = $('pinBar');
+    if (bar && !bar.hidden) {
+      var chips = bar.children;
+      for (var i = 0; i < chips.length; i++) {
+        var p = byId[chips[i].getAttribute('data-pin')];
+        if (p) pinFillChip(chips[i], p, now);
+      }
+    }
+    if (sheetMode === 'my') {
+      var list = $('myPinsList');
+      if (list) {
+        var rows = list.querySelectorAll('.mp-row[data-pin]');
+        for (var k = 0; k < rows.length; k++) {
+          var rp = byId[rows[k].getAttribute('data-pin')];
+          if (rp) pinFillRow(rows[k], rp, now);
+        }
+      }
+    }
+  }
+  function renderPinsCard() {
+    var list = $('myPinsList'); if (!list) return;
+    var pins = pinsLoad();
+    clearNode(list);
+    if (!pins.length) {
+      list.appendChild(ce('div', 'mp-empty', '아직 고정한 신호가 없어요 · 신호 상세의 📌 고정을 누르면 여기에 모여요.'));
+      return;
+    }
+    pins.forEach(function (p) {
+      var row = ce('div', 'mp-row');
+      row.setAttribute('data-pin', p.id);
+      var main = ce('button', 'mp-main'); main.type = 'button'; main.setAttribute('data-openpin', p.id);
+      var dot = ce('i', 'mp-dot'); dot.setAttribute('aria-hidden', 'true'); main.appendChild(dot);
+      var tx = ce('span', 'mp-txt');
+      tx.appendChild(ce('b', 'mp-title', p.title || '신호'));
+      var r = REGION_BY_CODE[p.region];
+      tx.appendChild(ce('span', 'mp-sub', r ? regionCleanLabel(r) : '지역 정보 없음'));
+      main.appendChild(tx);
+      var num = ce('span', 'mp-num'); num.appendChild(ce('b', 'mp-cnt', '—')); num.appendChild(ce('small', '', '초')); main.appendChild(num);
+      main.appendChild(ce('span', 'mp-src', ''));
+      row.appendChild(main);
+      var x = ce('button', 'mp-x', '×'); x.type = 'button'; x.setAttribute('data-unpin', p.id);
+      x.setAttribute('aria-label', (p.title || '신호') + ' 고정 해제');
+      row.appendChild(x);
+      list.appendChild(row);
+      pinFillRow(row, p, Date.now());
+    });
+  }
+  function pinEnsureItems() {
+    var pins = pinsLoad(); if (!pins.length) return;
+    pins.forEach(function (p) {
+      if (p.region && REGION_BY_CODE[p.region] && !itemById[p.id]) {
+        getShard(p.region).then(function () {
+          var it = selectedId ? itemById[selectedId] : null;
+          if (it) updatePinButton(it);
+          pinTick(Date.now());
+          if (sheetMode === 'my') renderPinsCard();
+        }).catch(function () {});
+      }
+    });
+  }
+  function openPinnedSignal(pin) {
+    if (!pin) return;
+    var r = pin.region ? REGION_BY_CODE[pin.region] : null;
+    if (!itemById[pin.id]) {
+      if (!r) { toast('고정한 신호를 불러오지 못했어요'); return; }
+      focusCode = pin.region;
+      try {
+        if (map && mapReady) { map.setLevel(levelForBBox(r)); map.setCenter(new kakao.maps.LatLng(r.center[0], r.center[1])); }
+      } catch (e) {}
+      scheduleViewport(80);
+      getShard(pin.region).then(function () { scheduleViewport(60); }).catch(function () {});
+      var tries = 0;
+      (function waitPin() {
+        if (itemById[pin.id]) { selectItem(pin.id, { pan: true }); return; }
+        if (tries++ < 40) setTimeout(waitPin, 100);
+        else toast('고정한 신호를 불러오지 못했어요');
+      })();
+      return;
+    }
+    try {
+      if (r && map && mapReady) { map.setLevel(levelForBBox(r)); map.setCenter(new kakao.maps.LatLng(r.center[0], r.center[1])); }
+    } catch (e) {}
+    selectItem(pin.id, { pan: true });
+  }
+  function pinBindUI() {
+    on($('pinBar'), 'click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('.pin-chip[data-pin]') : null;
+      if (!b) return;
+      var id = b.getAttribute('data-pin'), pin = null;
+      pinsLoad().forEach(function (p) { if (p.id === id) pin = p; });
+      if (pin) openPinnedSignal(pin);
+    });
+    on($('myPinsList'), 'click', function (e) {
+      var x = e.target && e.target.closest ? e.target.closest('[data-unpin]') : null;
+      if (x) { unpinSignal(x.getAttribute('data-unpin')); return; }
+      var m = e.target && e.target.closest ? e.target.closest('[data-openpin]') : null;
+      if (!m) return;
+      var id = m.getAttribute('data-openpin'), pin = null;
+      pinsLoad().forEach(function (p) { if (p.id === id) pin = p; });
+      if (pin) openPinnedSignal(pin);
+    });
+  }
+
+  /* ─────────── 상세 시트 1탭 오류·변동 제보 프리필 (자동 제출 금지 — 사용자가 접수하기를 눌러야 보냄) ─────────── */
+  function reportTemplate(kind, it, r) {
+    var reg = r ? regionCleanLabel(r) : '';
+    var tag = '[' + it.id + (reg ? ' · ' + reg : '') + '] ';
+    if (kind === 'none') return tag + '이 자리에 보행신호(횡단보도)가 없어요. 실제: ';
+    return tag + '실측 시간이 실제 신호와 달라요. 실제 초록/빨강: ';
+  }
+  function openReportPrefill(kind) {
+    var it = selectedId ? itemById[selectedId] : null;
+    if (!it) { toast('먼저 신호를 선택해 주세요'); return false; }
+    var type = kind === 'none' ? '신호 위치·누락' : '시간 오차';
+    var r = REGION_BY_CODE[it.region] || null;
+    var desc = reportTemplate(kind, it, r);
+    if (desc.length > 110) desc = desc.slice(0, 108) + '… ';
+    openAssist();
+    openTicketForm(type, desc);
+    var form = $('assistTicket');
+    if (form && form.scrollIntoView) { try { form.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+    toast(kind === 'none' ? '‘여기 신호 없음’ 문의를 채워 두었어요 · 확인 후 접수하기를 눌러 주세요' : '‘실측이랑 달라요’ 문의를 채워 두었어요 · 확인 후 접수하기를 눌러 주세요');
+    return true;
+  }
+
   /* ─────────── 부팅 ─────────── */
   function boot() {
     sheetEl = $('sheet');
     initLiveConfig();
     commCaptureInviteRef();
     loadLocalState();
+    walkRecordVisit();
     gwInit();
+    pinBindUI();
     bindUI();
     initSheetDrag();
     updateSearchClear();
@@ -9100,6 +9492,9 @@
         updateNationPane();
         updateNearbyList();
         initMap();
+        pinEnsureItems();
+        pinTick(Date.now());
+        if (sheetMode === 'my') renderPinsCard();
       })
       .catch(function () {
         showAppError('데이터를 불러오지 못했어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.');
@@ -10074,6 +10469,12 @@
     var allowed = sheetOpen && sheetMode === 'home' && !GW.nav && !GW.pick && !assistOpen && sheetSnap !== 'full'
       && $('gwModal').hidden && $('loginModal').hidden && $('profileModal').hidden && $('noticeModal').hidden;
     var w = GW.weather;
+    var pins = pinsList();
+    var pinBar = $('pinBar');
+    if (pinBar) {
+      if (pins.length) pinBarEnsure(pins);
+      pinBar.hidden = !(allowed && pins.length > 0);
+    }
     var chip = $('gwWxChip');
     var wxOk = !!(w && w.ok);
     var chipOn = wxOk && allowed;
@@ -10113,10 +10514,36 @@
         if (mt && mt._t !== mtxt) { mt._t = mtxt; mt.textContent = mtxt; }
       }
     }
-    var show = allowed && (wxOk || hasQ);
+    var show = allowed && (wxOk || hasQ || pins.length > 0);
     if (wrap.hidden !== !show) wrap.hidden = !show;
     document.body.classList.toggle('gw-top-on', show && allowed);
     document.body.classList.toggle('gw-qc-on', allowed && hasQ);
+    document.body.classList.toggle('pins-on', allowed && pins.length > 0);
+    /* 지도 위 겹침 방지: gwTop 실제 높이를 재서 왼쪽 HUD(top)·오른쪽 조작 버튼을 그 아래로 내린다 */
+    var gh = (!wrap.hidden) ? Math.round(wrap.getBoundingClientRect().height) : 0;
+    var ghs = gh + 'px';
+    if (wrap._gh !== ghs) { wrap._gh = ghs; document.documentElement.style.setProperty('--gw-top-h', ghs); }
+    var ctrls = $('mapCtrls');
+    if (ctrls) {
+      var curShift = parseFloat(document.documentElement.style.getPropertyValue('--ctrls-shift')) || 0;
+      var needShift = 0;
+      if (!wrap.hidden) {
+        var wb = wrap.getBoundingClientRect().bottom;
+        var ct = ctrls.getBoundingClientRect();
+        var baseTop = ct.top - curShift, baseBottom = ct.bottom - curShift;
+        if (ct.height > 0 && baseTop < wb + 8) {
+          needShift = Math.ceil(wb + 8 - baseTop);
+          var maxShift = 64;
+          if (sheetEl && sheetOpen) maxShift = Math.max(0, Math.min(maxShift, Math.floor(sheetEl.getBoundingClientRect().top - 8 - baseBottom)));
+          needShift = Math.min(needShift, maxShift);
+        }
+      }
+      /* bottom 전환(.28s) 애니메이션 중에 측정하면 과보정되므로 0.35초 안에는 다시 계산하지 않는다 */
+      if (Math.abs(curShift - needShift) > 0.5 && (Date.now() - (ctrls._shiftAt || 0) > 350)) {
+        ctrls._shiftAt = Date.now();
+        document.documentElement.style.setProperty('--ctrls-shift', needShift + 'px');
+      }
+    }
   }
   function gwQuickStart() {
     var q = gwQuickCompute();
@@ -11427,6 +11854,27 @@
       scheduleViewport(140);
     } catch (e) {}
   }
+  /* 이 안내로 아낀 대기(추정): 지금 출발 시 총 대기 − 그린 웨이브 최적 출발 시 총 대기 (실제 신호 예측값으로만 계산) */
+  function gwSavedWaitForRoute(route) {
+    try {
+      var t = gwTiming(route);
+      if (!t || !t.allResolved || !t.items.length) return 0;
+      var o = gwOptimize(t, Date.now());
+      if (!o || !o.now || !o.best) return 0;
+      return Math.max(0, Math.round(o.now.waitSec - o.best.waitSec));
+    } catch (e) { return 0; }
+  }
+  /* 초록불 통과 1회 기록(같은 신호는 한 번만) */
+  function gwCountPass(n, idx) {
+    if (!n || !n.route || !n.route.signals) return;
+    var sig = n.route.signals[idx]; if (!sig) return;
+    if (!n.passChecked) n.passChecked = {};
+    if (n.passChecked[idx]) return;
+    n.passChecked[idx] = 1;
+    var it = gwFindItem(sig); if (!it) return;
+    var ev = gwEvalSignal(it, Date.now());
+    if (ev && ev.pass) walkAddPassed();
+  }
   function gwStartGuidance(route, fromCountdown) {
     if (!route) return;
     if (!map || !mapReady) { toast('지도를 불러온 뒤 다시 시도해 주세요'); return; }
@@ -11448,7 +11896,12 @@
       startTracking('follow');
       GW.nav.startedTracking = true;
     }
-    gwEnsureSignals(route.signals).then(function () { gwNavRefresh(Date.now(), true); });
+    walkAddStart(0);
+    gwEnsureSignals(route.signals).then(function () {
+      var saved = gwSavedWaitForRoute(route);
+      if (saved > 0) walkAddSaved(saved);
+      gwNavRefresh(Date.now(), true);
+    });
     gwNavRefresh(Date.now(), true);
     var key = GW.nav.key;
     setTimeout(function () { if (GW.nav && GW.nav.key === key) gwFitRoute(route); }, 900);
@@ -11475,6 +11928,7 @@
     var sigs = n.route.signals;
     var ni = Math.max(0, Math.min(sigs.length - 1, n.idx + delta));
     if (ni === n.idx) { toast(delta > 0 ? '마지막 신호예요' : '첫 신호예요'); return; }
+    if (ni > n.idx) gwCountPass(n, n.idx);
     n.idx = ni; n.prevDist = null; n.baseDist = null;
     if (!auto) n.reached[ni] = null;
     var hud = $('navHud');
@@ -11609,6 +12063,7 @@
       var toDest = haversine(cur.lat, cur.lon, r.dest.lat, r.dest.lon);
       if (toDest <= 45) {
         n.arrivedAnnounced = true;
+        if (n.idx === sigs.length - 1) gwCountPass(n, n.idx);
         gwVoiceSay('도착지가 45미터 앞이에요. 곧 도착해요');
         gwVib(GW_VIB_PASS);
         toast('도착지가 ' + fmtDist(Math.round(toDest)) + ' 앞이에요');
@@ -12022,6 +12477,19 @@
     },
     communityReload: function () { return loadCommunity(true); },
     openMy: function () { handleBottomTab('my'); return true; },
+    walk: function () { return walkSummary(); },
+    walkRaw: function () { return walkLoad(); },
+    pins: function () { return pinsLoad(); },
+    pinState: function () {
+      var now = Date.now();
+      return pinsLoad().map(function (p) { var v = pinViewOf(p, now); return { id: p.id, title: p.title, region: p.region, stage: v.stage, count: v.count, src: v.src, srcLabel: v.srcLabel }; });
+    },
+    pinToggle: function (id) { return togglePin(id || selectedId); },
+    openPin: function (id) { var pin = null; pinsLoad().forEach(function (p) { if (p.id === id) pin = p; }); if (pin) openPinnedSignal(pin); return !!pin; },
+    reportPrefill: function (kind) { return openReportPrefill(kind === 'none' ? 'none' : 'time'); },
+    ticketForm: function () {
+      return { open: !$('assistTicket').hidden, type: $('asTicketType').value, desc: $('asTicketDesc').value, ctx: $('asTicketCtx').textContent };
+    },
     guide: function () { return guideState(); },
     openWhatsNew: function () { openWhatsNew(); return true; },
     closeWhatsNew: function (opts) { closeWhatsNew(opts || {}); return true; },

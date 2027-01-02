@@ -129,7 +129,7 @@
     <li><i class="ip-dot slate" aria-hidden="true"></i><span>두 손가락 비틀기(모바일) · Shift+드래그(PC)로 360° 회전 · 나침반 탭 = 정북</span></li>
   </ul>
   <div class="ip-guide-row">
-    <button type="button" class="ip-guide" id="ipWhatsNew"><span class="ig-l"><span class="ig-ico" aria-hidden="true">✨</span><b>업데이트 소식</b></span><span class="ver-badge" id="ipWhatsNewVer">v2027.01.02</span></button>
+    <button type="button" class="ip-guide" id="ipWhatsNew"><span class="ig-l"><span class="ig-ico" aria-hidden="true">✨</span><b>업데이트 소식</b></span><span class="ver-badge" id="ipWhatsNewVer">v2027.01.03</span></button>
     <button type="button" class="ip-guide" id="ipOnboard"><span class="ig-l"><span class="ig-ico" aria-hidden="true">🧭</span><b>사용법 다시 보기</b></span><span class="ig-go">4단계 가이드 ›</span></button>
   </div>
   <div class="ip-sec-t">시도별 수록 현황</div>
@@ -338,11 +338,34 @@
       <button type="button" id="myActFav"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.3l2.66 5.66 6.14.76-4.54 4.23 1.19 6.07L12 16.98l-5.45 3.04 1.19-6.07L3.2 9.72l6.14-.76z"/></svg></span>즐겨찾기</button>
       <button type="button" id="myActAsk"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 5.4h14.8a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H10l-4.4 3.2v-3.2H4.6A1.6 1.6 0 0 1 3 15.2V7a1.6 1.6 0 0 1 1.6-1.6Z"/></svg></span>문의·제보</button>
     </div>
+    <!-- 오늘의 보행 리포트 & 연속 출석 (이 기기에만 저장) -->
+    <section id="myWalkReportCard" class="my-walk" aria-label="오늘의 보행 리포트">
+      <div class="mw-head">
+        <b>오늘의 보행 리포트</b>
+        <span class="mw-priv">🔒 이 기기에만 저장</span>
+      </div>
+      <div class="mw-grid">
+        <div class="mw-stat s1"><b id="myWalkStreak">연속 0일</b><small>🔥 출석 스트릭</small></div>
+        <div class="mw-stat s2"><b id="myWalkStarts">0회</b><small>이번 주 안내</small></div>
+        <div class="mw-stat s3"><b id="myWalkSaved">약 0초</b><small>오늘 아낀 대기</small></div>
+        <div class="mw-stat s4"><b id="myWalkPassed">0회</b><small>오늘 초록불 통과</small></div>
+      </div>
+      <p id="myWalkEmpty" class="mw-empty" hidden>내 길 안내를 시작하면 자동으로 쌓여요</p>
+      <button type="button" id="myWalkGo" class="mw-go">내 길 열기 <span aria-hidden="true">›</span></button>
+    </section>
+    <!-- 자주 건너는 신호 고정 목록 -->
+    <section id="myPinsCard" class="my-pins" aria-label="고정한 신호">
+      <div class="my-pins-head">
+        <b>📌 고정한 신호</b>
+        <span>지도 위에서 남은 초를 바로 봐요 · 최대 3개</span>
+      </div>
+      <div id="myPinsList" class="mp-list"></div>
+    </section>
     <!-- 업데이트 소식 · 사용법 다시 보기 -->
     <div class="my-guide-row">
       <button type="button" class="my-guide" id="myWhatsNew">
         <span class="mg-top"><span class="mg-ico" aria-hidden="true">✨</span><b>업데이트 소식</b></span>
-        <span class="mg-bottom"><span class="ver-badge" id="myWhatsNewVer">v2027.01.02</span></span>
+        <span class="mg-bottom"><span class="ver-badge" id="myWhatsNewVer">v2027.01.03</span></span>
       </button>
       <button type="button" class="my-guide" id="myOnboard">
         <span class="mg-top"><span class="mg-ico" aria-hidden="true">🧭</span><b>사용법 다시 보기</b></span>
@@ -498,12 +521,20 @@
           <button type="button" id="shAddRoute" class="alert-toggle gw-addbtn" aria-label="이 신호를 내 길에 담기">
             <span class="gw-addico" aria-hidden="true">＋</span><span>내 길에 담기</span>
           </button>
+          <button type="button" id="shPin" class="alert-toggle pin-toggle" aria-pressed="false" aria-label="이 신호를 지도 상단에 고정" title="지도 상단에 고정 (최대 3개)">
+            <span aria-hidden="true">📌</span><span id="shPinTxt">고정</span>
+          </button>
         </div>
 
         <div id="shLockNote" class="lock-note" hidden></div>
         <p class="sh-source-line" id="shSourceLine"></p>
 
         <div class="official" id="shOfficial"></div>
+        <!-- 1탭 오류·변동 제보: 유형·신호 정보·템플릿이 채워진 문의 폼을 연다(자동 제출 없음) -->
+        <div class="sh-report" id="shReportRow" role="group" aria-label="오류·변동 1탭 제보">
+          <button type="button" id="shRepTime" class="sh-rep-btn"><span class="sr-ico" aria-hidden="true">⏱</span>실측이랑 달라요</button>
+          <button type="button" id="shRepNone" class="sh-rep-btn"><span class="sr-ico" aria-hidden="true">📍</span>여기 신호 없음</button>
+        </div>
         <p class="attrib" id="shAttrib">데이터: 공공데이터포털 전국 횡단보도·신호등 표준데이터 · 지도 © Kakao</p>
       </div>
 
@@ -697,6 +728,8 @@
     </button>
     <button type="button" id="gwQuickFold" class="gw-qc-fold" aria-label="출발 카드 접기">⌃</button>
   </div>
+  <!-- 자주 건너는 신호 1초 핀 카드 (최대 3개 · 남은 초 실시간) -->
+  <div id="pinBar" class="pin-bar" role="group" aria-label="고정한 신호 남은 초" hidden></div>
 </div>
 
 <!-- ─────────── 내 길: 가는 길 안내 HUD · 지도 위치 찍기 바 · 장소/길 편집 모달 ─────────── -->
@@ -764,7 +797,7 @@
     <div class="wn-head">
       <div class="wn-top">
         <span class="wn-kicker"><i aria-hidden="true"></i>WHAT'S NEW</span>
-        <span class="wn-ver" id="wnVer">v2027.01.02</span>
+        <span class="wn-ver" id="wnVer">v2027.01.03</span>
       </div>
       <h2 id="wnTitle">업데이트 소식</h2>
       <p class="wn-sub" id="wnSub">이번 업데이트에서 새로 생긴 기능이에요.</p>
