@@ -8096,7 +8096,8 @@
       c._lb = lb;
     });
     cands.forEach(function (c, k) {
-      var lb = c._lb.length ? c._lb : [(!any && k === 0) ? '추천 길' : '다른 길'];
+      var fb = (!any && k === 0) ? '추천 길' : (c.nSig ? ('신호 ' + c.nSig + '곳 경유') : '보행신호 적은 길');
+      var lb = c._lb.length ? c._lb : [fb];
       c.label = lb.join(' · ');
       delete c._lb;
     });
