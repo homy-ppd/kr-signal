@@ -362,6 +362,26 @@
       <button type="button" id="myActFriends" class="ma-friends" aria-label="친구 추가·관리로 이동"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.2" r="3.2"/><path d="M3.2 19.5c.7-3 3-4.7 5.8-4.7s5.1 1.7 5.8 4.7"/><path d="M15.8 5.4a3 3 0 0 1 0 5.7"/><path d="M17.3 14.9c1.9.5 3.2 2 3.7 4.1"/></svg></span>친구<i class="ma-dot" id="myFriendsDot" aria-label="받은 친구 요청" hidden></i></button>
       <button type="button" id="myActAsk"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 5.4h14.8a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H10l-4.4 3.2v-3.2H4.6A1.6 1.6 0 0 1 3 15.2V7a1.6 1.6 0 0 1 1.6-1.6Z"/></svg></span>문의·제보</button>
     </div>
+    <!-- 7일 출석체크 도장판 (MY 탭 상단 · 100% 이 기기에만 저장) -->
+    <section id="myAttendCard" class="my-att" aria-label="7일 출석체크 도장판">
+      <div class="att-head">
+        <div class="att-ttl"><b>7일 출석 도장판</b><span class="att-streak" id="myAttStreak">연속 0일</span></div>
+        <span class="att-priv">🔒 이 기기에만 저장</span>
+      </div>
+      <p class="att-sub" id="myAttSub">매일 한 번 출석하고 초록 P를 받아요 · 3일 +20 P · 7일 +50 P</p>
+      <div class="att-board" id="myAttBoard" role="list" aria-label="7일 출석 도장판"></div>
+      <button type="button" id="myAttBtn" class="att-btn">오늘 출석하고 +5 P 받기</button>
+    </section>
+    <!-- 주간 3칸 미션: 올클리어 보너스 +30 P (월요일 시작 주간 · 주 1회) -->
+    <section id="myWeeklyCard" class="my-week" aria-label="주간 3칸 미션">
+      <div class="wk-head">
+        <div class="wk-ttl"><b>주간 3칸 미션</b><span class="wk-range" id="myWeekRange"></span></div>
+        <span class="wk-priv">올클리어 +30 P</span>
+      </div>
+      <div class="wk-list" id="myWeeklyList" role="list"></div>
+      <button type="button" id="myWeeklyClaim" class="wk-claim" disabled>올클리어 보너스 +30 P 받기</button>
+      <p class="wk-hint" id="myWeekHint"></p>
+    </section>
     <!-- 초록 P 포인트 · 꾸미기 상점 · 쿠폰 교환소(제휴 준비 중) -->
     <section id="myPointsCard" class="my-pts" aria-label="초록 P 포인트와 꾸미기 상점">
       <div class="mp-head">
@@ -404,6 +424,7 @@
         <b class="msv-big" id="mySavedWeek">0초</b>
       </div>
       <p class="msv-sub" id="mySavedSub">첫 길 안내 후 자동 계산돼요</p>
+      <p class="msv-combo" id="mySavedCombo">🔥 최고 0연속 초록 · 아직 기록 없음</p>
       <p class="msv-empty" id="mySavedEmpty">내 길에서 그린 웨이브 출발 안내를 쓰거나 초록불에 통과하면 여기에 쌓여요.</p>
       <div class="msv-acts" id="mySavedActs" hidden>
         <button type="button" id="mySavedPreview" class="mp-btn primary"><span aria-hidden="true">🖼️</span> 한 장 카드 만들기</button>
@@ -422,7 +443,7 @@
     <div class="my-guide-row">
       <button type="button" class="my-guide" id="myWhatsNew">
         <span class="mg-top"><span class="mg-ico" aria-hidden="true">✨</span><b>업데이트 소식</b></span>
-        <span class="mg-bottom"><span class="ver-badge" id="myWhatsNewVer">v2027.01.05</span></span>
+        <span class="mg-bottom"><span class="ver-badge" id="myWhatsNewVer">v2027.01.06</span></span>
       </button>
       <button type="button" class="my-guide" id="myOnboard">
         <span class="mg-top"><span class="mg-ico" aria-hidden="true">🧭</span><b>사용법 다시 보기</b></span>
@@ -822,6 +843,7 @@
     <button type="button" id="nhClose" class="nh-close" aria-label="안내 종료"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div class="nh-row2">
+    <span class="nh-combo" id="nhCombo" hidden>🔥 2연속 초록불!</span>
     <span class="nh-cue" id="nhCue">지금 걸으면 통과</span>
     <span class="nh-next" id="nhNext"></span>
     <span class="nh-steps">
@@ -891,6 +913,15 @@
         <span id="shopPvSub">장착하면 MY 프로필 카드에 바로 반영돼요</span>
       </div>
     </div>
+    <!-- 꾸미기 상점 진입점: 7일 출석 도장판 (여기서도 오늘 출석 +5 P) -->
+    <section id="shopAttCard" class="att-shop" aria-label="7일 출석체크 도장판">
+      <div class="att-head">
+        <div class="att-ttl"><b>7일 출석 도장판</b><span class="att-streak" id="shopAttStreak">연속 0일</span></div>
+        <span class="att-priv">매일 +5 P · 3일 +20 P · 7일 +50 P</span>
+      </div>
+      <div class="att-board sm" id="shopAttBoard" role="list" aria-label="7일 출석 도장판"></div>
+      <button type="button" id="shopAttBtn" class="att-btn sm">오늘 출석하고 +5 P 받기</button>
+    </section>
     <div class="shop-tabs" role="tablist" aria-label="상점 구분">
       <button type="button" id="shopTabItems" class="shop-tab on" role="tab" aria-selected="true">꾸미기 상점</button>
       <button type="button" id="shopTabCoupon" class="shop-tab" role="tab" aria-selected="false">쿠폰 교환소 <em>제휴 준비 중</em></button>
@@ -906,7 +937,7 @@
     <div class="wn-head">
       <div class="wn-top">
         <span class="wn-kicker"><i aria-hidden="true"></i>WHAT'S NEW</span>
-        <span class="wn-ver" id="wnVer">v2027.01.05</span>
+        <span class="wn-ver" id="wnVer">v2027.01.06</span>
       </div>
       <h2 id="wnTitle">업데이트 소식</h2>
       <p class="wn-sub" id="wnSub">이번 업데이트에서 새로 생긴 기능이에요.</p>

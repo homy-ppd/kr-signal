@@ -32,8 +32,16 @@
      · 추후 업데이트할 때는 APP_VERSION 과 CHANGELOG 맨 앞 항목만 바꾸면
        이전 버전을 본 기존 사용자에게 자동으로 「업데이트 소식」이 뜬다.
      · 저장은 localStorage 뿐(DB 변경 0): kr_seen_app_ver · kr_onboarding_done · kr_onboarding_done_<uid> */
-  var APP_VERSION = '2027.01.05';
+  var APP_VERSION = '2027.01.06';
   var CHANGELOG = [
+    {
+      ver: '2027.01.06', title: '7일 출석 도장판 · 주간 3칸 미션 · 연속 초록불 콤보',
+      items: [
+        { ico: '📅', title: '7일 출석 도장판 — 매일 +5 P, 3일 +20 P · 7일 +50 P', desc: 'MY 탭 위쪽과 꾸미기 상점에서 매일 한 번 「오늘 출석하고 +5 P 받기」를 누르면 도장이 찍혀요. 3일차·7일차엔 보너스가 함께 들어오고, 7칸을 다 채우면 다음 날 새 도장판으로 이어져요.', go: 'my', goLabel: 'MY 열기' },
+        { ico: '✅', title: '주간 3칸 미션 — 올클리어 보너스 +30 P', desc: '월요일부터 일요일까지 ① 출석 체크 ② 내 길 · 그린 웨이브 안내 1회 ③ 신호 실측·보정 1회를 모두 채우면 올클리어 보너스 +30 P를 받아요. 주 1회만 지급돼요.', go: 'my', goLabel: 'MY 열기' },
+        { ico: '🔥', title: '연속 초록불 콤보 — 대기 없이 쭉쭉', desc: '내 길 · 그린 웨이브 안내 중 초록불(5초 이상 남음)을 대기 없이 연달아 통과하면 HUD에 「2연속 초록불!」 배지와 토스트가 떠요. 최고 연속 기록은 이 기기의 MY 아낀 시간 카드에 남아요.', go: 'trips', goLabel: '내 길 열기' }
+      ]
+    },
     {
       ver: '2027.01.05', title: '아낀 시간 리포트 · 왕큰 신호등 시계 · 확인 전 신호 미션',
       items: [
@@ -8863,6 +8871,10 @@
     on($('shopBackdrop'), 'click', closeShopModal);
     on($('shopTabItems'), 'click', function () { setShopTab('items'); });
     on($('shopTabCoupon'), 'click', function () { setShopTab('coupon'); });
+    // 7일 출석 도장판 · 주간 3칸 미션 (MY 탭 + 꾸미기 상점 진입점)
+    on($('myAttBtn'), 'click', function () { ptsAttend(); });
+    on($('shopAttBtn'), 'click', function () { ptsAttend(); });
+    on($('myWeeklyClaim'), 'click', function () { ptsClaimWeekly(); });
     // 공지 모달
     $('nmClose').addEventListener('click', closeNotice);
     $('nmBackdrop').addEventListener('click', closeNotice);
@@ -9386,11 +9398,16 @@
 
   /* ─────────── 초록 P 포인트 · 꾸미기 상점 · 우리 동네 정복률 (kr_points_v1 · 100% localStorage · DB 변경 0) ───────────
      · 실제 행동에서만 적립한다(지어낸 포인트 금지): 신호 실측·보정 +10 P(같은 신호 24시간 쿨다운 · 하루 100 P 상한) ·
-       현장 제보 +5 P(하루 25 P 상한) · 내 길 첫 안내 +10 P(하루 1회) · 3일 연속 +20 P · 7일 연속 +50 P(마일스톤 1회).
+       현장 제보 +5 P(하루 25 P 상한) · 내 길 첫 안내 +10 P(하루 1회) · 오늘 출석 +5 P(하루 1회) · 3일차 +20 P · 7일차 +50 P(7일 도장판 사이클마다 각 1회) ·
+       주간 3칸 미션 올클리어 +30 P(주 1회, kind 'weekly').
      · 꾸미기 상점: 돈 0원 디지털 아이템(스킨·배경·칭호) — 구매·장착 상태도 이 기기에만 저장한다.
      · 쿠폰 교환소는 제휴 준비 중 안내만 한다(가짜 쿠폰 금지). 추후 서버 동기화·제휴 쿠폰으로 확장하기 쉽게 분리해 둔다. */
   var PTS_LS = 'kr_points_v1';
   var PTS_MEASURE_AMT = 10, PTS_COMMENT_AMT = 5, PTS_TRIP_AMT = 10, PTS_STREAK3_AMT = 20, PTS_STREAK7_AMT = 50, PTS_MISSION_AMT = 20;
+  var PTS_ATTEND_AMT = 5, PTS_WEEKLY_AMT = 30;
+  var PTS_ATT_CYCLE = 7;   // 7일 한 사이클 → 다음 날 새 도장판
+  var PTS_COMBO_LS = 'kr_green_combo_v1';
+  var PTS_COMBO_MIN_SEC = 5;   // 초록불 5초 이상 남았을 때 통과해야 콤보 인정
   var PTS_DAILY_CAP = { measure: 100, comment: 25 };
   var PTS_MEASURE_CD_MS = 24 * 60 * 60 * 1000;
   var PTS_LEDGER_SHOW = 10, PTS_LEDGER_MAX = 60;
@@ -9432,6 +9449,14 @@
     if (!p.equipped || typeof p.equipped !== 'object' || Array.isArray(p.equipped)) p.equipped = {};
     if (!p.milestones || typeof p.milestones !== 'object' || Array.isArray(p.milestones)) p.milestones = {};
     if (!p.missionCd || typeof p.missionCd !== 'object' || Array.isArray(p.missionCd)) p.missionCd = {};
+    /* 출석 도장판 기록 · 주간 3칸 미션 기록 (모두 이 기기에만 저장) */
+    if (!p.att || typeof p.att !== 'object' || Array.isArray(p.att)) p.att = {};
+    if (!Array.isArray(p.att.days)) p.att.days = [];
+    p.att.days = p.att.days.map(function (d) { return String(d || ''); }).filter(function (d) { return /^\d{4}-\d{2}-\d{2}$/.test(d); });
+    p.att.days.sort();
+    p.att.days = p.att.days.filter(function (d, i, a) { return i === 0 || d !== a[i - 1]; });
+    if (p.att.days.length > 400) p.att.days = p.att.days.slice(-400);
+    if (!p.weekly || typeof p.weekly !== 'object' || Array.isArray(p.weekly)) p.weekly = null;
     var today = ptsToday();
     if (p.day !== today) { p.day = today; p.dayEarn = {}; }   // 날짜가 바뀌면 하루 상한만 새로 센다(24시간 쿨다운은 유지)
     ['skin', 'bg', 'title'].forEach(function (cat) {
@@ -9484,12 +9509,39 @@
     } else if (kind === 'trip') {
       if (p.tripDay === p.day) return { ok: false, reason: 'daily_once', amt: 0, balance: p.balance };
       p.tripDay = p.day; amt = PTS_TRIP_AMT;
+    } else if (kind === 'attend') {
+      /* 오늘 출석 도장 +5 P — 하루 1회. 출석 기록은 kr_points_v1.att.days 에만 쌓인다 */
+      var atk = ptsToday();
+      if (p.att.days.indexOf(atk) >= 0) return { ok: false, reason: 'daily_once', amt: 0, msg: '오늘 출석은 이미 완료했어요', balance: p.balance };
+      p.att.days.push(atk);
+      p.att.days.sort();
+      if (p.att.days.length > 400) p.att.days = p.att.days.slice(-400);
+      p.att.last = atk;
+      ptsWeeklyEnsure(p).attend = true;
+      amt = PTS_ATTEND_AMT;
+      p.dayEarn.attend = Math.max(0, Math.round(+p.dayEarn.attend || 0)) + amt;
     } else if (kind === 'streak3') {
-      if (p.milestones.m3) return { ok: false, reason: 'already', amt: 0, balance: p.balance };
-      p.milestones.m3 = p.day; amt = PTS_STREAK3_AMT;
+      /* 3일차 보너스 +20 P — 7일 도장판 사이클(1일차 날짜)마다 1회만. opts.id 없으면 옛 방식(평생 1회 m3) */
+      var k3 = opts.id ? ('att3:' + String(opts.id)) : 'm3';
+      if (p.milestones[k3]) return { ok: false, reason: 'already', amt: 0, balance: p.balance };
+      p.milestones[k3] = p.day; amt = PTS_STREAK3_AMT;
+      p.dayEarn.streak = Math.max(0, Math.round(+p.dayEarn.streak || 0)) + amt;
     } else if (kind === 'streak7') {
-      if (p.milestones.m7) return { ok: false, reason: 'already', amt: 0, balance: p.balance };
-      p.milestones.m7 = p.day; amt = PTS_STREAK7_AMT;
+      /* 7일차 보너스 +50 P — 7일 도장판 사이클마다 1회만 */
+      var k7 = opts.id ? ('att7:' + String(opts.id)) : 'm7';
+      if (p.milestones[k7]) return { ok: false, reason: 'already', amt: 0, balance: p.balance };
+      p.milestones[k7] = p.day; amt = PTS_STREAK7_AMT;
+      p.dayEarn.streak = Math.max(0, Math.round(+p.dayEarn.streak || 0)) + amt;
+    } else if (kind === 'weekly') {
+      /* 주간 3칸 미션 올클리어 보너스 +30 P — 월요일 시작 주간 기준, 주 1회만 (kind:'weekly') */
+      var ww = ptsWeeklyEnsure(p);
+      if (ww.claimed) return { ok: false, reason: 'already', amt: 0, msg: '이번 주 올클리어 보너스는 이미 받았어요', balance: p.balance };
+      var wc = ptsWeeklyCompute(p);
+      if (!wc.allDone) return { ok: false, reason: 'incomplete', amt: 0, msg: '이번 주 3칸 미션을 모두 채워야 받을 수 있어요', balance: p.balance };
+      ww.attend = wc.attend; ww.guide = wc.guide; ww.measure = wc.measure;
+      ww.claimed = true; ww.claimedAt = now;
+      amt = PTS_WEEKLY_AMT;
+      p.dayEarn.weekly = Math.max(0, Math.round(+p.dayEarn.weekly || 0)) + amt;
     } else if (kind === 'mission') {
       /* 확인 전 신호 미니 미션 보너스 +20 P — 하루 1회 상한 · 같은 신호 24시간 쿨다운 */
       if (p.missionDay === p.day) return { ok: false, reason: 'daily_once', amt: 0, msg: '오늘 확인 전 신호 미션 보너스는 이미 받았어요', balance: p.balance };
@@ -9506,17 +9558,206 @@
         if (mk.length > 200) { mk.sort(function (a, b) { return p.missionCd[a] - p.missionCd[b]; }); for (var mi = 0; mi < mk.length - 200; mi++) delete p.missionCd[mk[mi]]; }
       }
     } else return { ok: false, reason: 'unknown', amt: 0, balance: p.balance };
+    if (kind === 'measure') { var wm = ptsWeeklyEnsure(p); if (wm) wm.measure = true; }   // 주간 3칸 미션 ③ 신호 실측·보정 1회
     ptsAdd(p, amt, kind, label, opts.id);
     ptsSave(p);
     if (sheetMode === 'my') renderPointsCard();
+    if (shopUi.open && !$('shopModal').hidden) renderAttendUI();
     return { ok: true, amt: amt, balance: p.balance };
   }
-  /* 연속 출석 마일스톤(3일 +20 P · 7일 +50 P) — 각 1회만 */
-  function pointsCheckStreak() {
-    var s = 0;
-    try { s = walkStreak(walkLoad()); } catch (e) { s = 0; }
-    if (s >= 3) { var r3 = ptsEarn('streak3', s + '일 연속 출석 보너스'); if (r3.ok) toast('+' + r3.amt + ' P · ' + s + '일 연속 출석 보너스!', null, 'pts'); }
-    if (s >= 7) { var r7 = ptsEarn('streak7', s + '일 연속 출석 보너스'); if (r7.ok) toast('+' + r7.amt + ' P · ' + s + '일 연속 출석 보너스!', null, 'pts'); }
+
+  /* ─────────── 7일 출석 도장판 (kr_points_v1.att.days · 100% localStorage) ───────────
+     · 도장은 「오늘 출석하고 +5 P 받기」 버튼을 누른 날에만 찍힌다(하루 1회).
+     · 7칸 한 사이클: 3일차에 +20 P, 7일차에 +50 P(사이클마다 각 1회 · 중복 지급 불가).
+     · 7칸을 다 채우면 다음 날은 새 7일 판이 되어 1칸부터 다시 찍힌다. 하루를 건너뛰면 판이 새로 시작된다. */
+  function ptsDayShift(key, delta) {
+    var p = String(key || '').split('-');
+    if (p.length !== 3) return key;
+    var d = new Date(+p[0], +p[1] - 1, +p[2]);
+    d.setDate(d.getDate() + delta);
+    return walkDayKey(d);
+  }
+  function ptsDayStartMs(key) {
+    var p = String(key || '').split('-');
+    if (p.length !== 3) return 0;
+    return new Date(+p[0], +p[1] - 1, +p[2]).getTime();
+  }
+  function ptsAttState(p) {
+    p = p || ptsLoad();
+    var set = {};
+    (p.att.days || []).forEach(function (d) { set[String(d)] = 1; });
+    var today = ptsToday();
+    var attendedToday = !!set[today];
+    /* 연속 출석 일수: 오늘 찍었으면 오늘부터, 아직이면 어제부터 거슬러 센다 */
+    var cur = attendedToday ? today : ptsDayShift(today, -1);
+    var run = 0;
+    while (set[cur] && run < 100000) { run++; cur = ptsDayShift(cur, -1); }
+    var filled, slotToday;
+    if (attendedToday) {
+      filled = ((run - 1) % PTS_ATT_CYCLE) + 1;   // 1..7 (오늘 찍은 칸)
+      slotToday = filled;
+    } else {
+      filled = run % PTS_ATT_CYCLE;                // 0..6 (지금까지 찍힌 칸)
+      slotToday = filled + 1;                      // 오늘 찍을 칸 (1..7)
+    }
+    var slot1 = ptsDayShift(today, -(attendedToday ? (filled - 1) : filled));
+    return { attendedToday: attendedToday, run: run, filled: filled, slotToday: slotToday, cycleStart: slot1 };
+  }
+  function renderAttendBoard(box, st) {
+    if (!box) return;
+    clearNode(box);
+    for (var i = 1; i <= PTS_ATT_CYCLE; i++) {
+      var state = i <= st.filled ? 'done' : ((!st.attendedToday && i === st.slotToday) ? 'today' : 'todo');
+      var slot = ce('div', 'att-slot' + ((i === 3 || i === 7) ? ' bonus' : ''));
+      slot.setAttribute('data-day', String(i));
+      slot.setAttribute('data-state', state);
+      slot.setAttribute('role', 'listitem');
+      var lab = i === 3 ? '+20 P' : (i === 7 ? '+50 P' : i + '일');
+      slot.setAttribute('aria-label', i + '일차 ' + (state === 'done' ? '출석 완료' : (state === 'today' ? '오늘 도장 찍을 칸' : '미출석')) + (i === 3 ? ' · 3일차 보너스 +20 P' : (i === 7 ? ' · 7일차 보너스 +50 P' : '')));
+      slot.appendChild(ce('span', 'att-day', state === 'done' ? '✓' : String(i)));
+      slot.appendChild(ce('span', 'att-lab', lab));
+      box.appendChild(slot);
+    }
+  }
+  function renderAttendUI() {
+    var p = ptsLoad(), st = ptsAttState(p);
+    var streakTxt = '연속 ' + st.run + '일';
+    var btnTxt = st.attendedToday ? '오늘 출석 완료 ✓' : '오늘 출석하고 +5 P 받기';
+    if ($('myAttendCard')) {
+      renderAttendBoard($('myAttBoard'), st);
+      setText($('myAttStreak'), streakTxt);
+      var sub;
+      if (st.attendedToday) {
+        if (st.filled === PTS_ATT_CYCLE) sub = '7일 사이클 완성! 다음 출석부터 새 도장판이 시작돼요';
+        else sub = '오늘 출석 완료 · 내일 출석하면 ' + (st.run + 1) + '일째 · 3일 +20 P · 7일 +50 P';
+      } else sub = '매일 한 번 출석하고 초록 P를 받아요 · 3일 +20 P · 7일 +50 P';
+      setText($('myAttSub'), sub);
+      var b = $('myAttBtn');
+      if (b) { b.disabled = st.attendedToday; b.classList.toggle('done', st.attendedToday); b.textContent = btnTxt; }
+    }
+    if ($('shopAttCard')) {
+      renderAttendBoard($('shopAttBoard'), st);
+      setText($('shopAttStreak'), streakTxt);
+      var sb = $('shopAttBtn');
+      if (sb) { sb.disabled = st.attendedToday; sb.classList.toggle('done', st.attendedToday); sb.textContent = btnTxt; }
+    }
+  }
+  /* 오늘 출석 버튼: 도장 + +5 P, 3일차 +20 P · 7일차 +50 P 보너스 동반 지급(중복 불가) */
+  function ptsAttend() {
+    var p = ptsLoad(), st = ptsAttState(p);
+    if (st.attendedToday) {
+      toast('오늘 출석은 이미 완료했어요 · 내일 다시 도장을 찍어요');
+      renderAttendUI();
+      return { ok: false, reason: 'daily_once', balance: p.balance };
+    }
+    var slot = st.slotToday, cycleStart = st.cycleStart;
+    var r = ptsEarn('attend', '오늘 출석 체크');
+    if (!r.ok) { renderAttendUI(); return r; }
+    var parts = ['오늘 출석 도장! +' + r.amt + ' P'];
+    if (slot === 3) {
+      var r3 = ptsEarn('streak3', '3일차 출석 보너스', { id: cycleStart });
+      if (r3.ok) parts.push('3일차 보너스 +' + r3.amt + ' P');
+    }
+    if (slot === 7) {
+      var r7 = ptsEarn('streak7', '7일차 출석 보너스', { id: cycleStart });
+      if (r7.ok) parts.push('7일차 보너스 +' + r7.amt + ' P · 7일 사이클 완성!');
+    }
+    GW._ptsToastAt = Date.now();
+    toast(parts.join(' · '), null, 'pts');
+    renderAttendUI();
+    if (sheetMode === 'my') renderWeeklyCard();
+    if (shopUi.open && !$('shopModal').hidden) renderShopModal();
+    return { ok: true, amt: r.amt, slot: slot, balance: ptsLoad().balance };
+  }
+
+  /* ─────────── 주간 3칸 미션 (월요일 시작 주간 · 올클리어 보너스 +30 P · 주 1회) ───────────
+     · ① 출석 체크하기(이번 주 출석 1회) ② 내 길 · 그린 웨이브 안내 1회 ③ 신호 실측·보정 1회.
+     · 진행 상태는 실제 기록(출석 att.days · 내 길 안내 walk.byDay.starts · 실측 포인트 내역)에서만 계산한다. */
+  function ptsWeeklyEnsure(p) {
+    var wk = walkWeekStartKey();
+    if (!p.weekly || typeof p.weekly !== 'object' || Array.isArray(p.weekly) || p.weekly.week !== wk) {
+      p.weekly = { week: wk, attend: false, guide: false, measure: false, claimed: false, claimedAt: 0 };
+    }
+    return p.weekly;
+  }
+  function ptsWeeklyCompute(p) {
+    p = p || ptsLoad();
+    var wk = walkWeekStartKey(), today = ptsToday();
+    var w = (p.weekly && p.weekly.week === wk) ? p.weekly : null;
+    var attend = !!(w && w.attend) || (p.att.days || []).some(function (d) { return d >= wk && d <= today; });
+    var guide = !!(w && w.guide);
+    if (!guide) { try { guide = walkSummary().weekStarts > 0; } catch (e) {} }
+    var measure = !!(w && w.measure);
+    if (!measure) {
+      var startMs = ptsDayStartMs(wk);
+      for (var i = 0; i < p.ledger.length; i++) {
+        var e = p.ledger[i];
+        if (e && e.kind === 'measure' && (+e.amt || 0) > 0 && (+e.t || 0) >= startMs) { measure = true; break; }
+      }
+    }
+    return { week: wk, attend: attend, guide: guide, measure: measure, claimed: !!(w && w.claimed), allDone: attend && guide && measure };
+  }
+  function ptsWeekRangeText() {
+    var wk = walkWeekStartKey(), p = String(wk).split('-');
+    var s = p.length === 3 ? new Date(+p[0], +p[1] - 1, +p[2]) : new Date();
+    var e = new Date(s.getTime()); e.setDate(e.getDate() + 6);
+    function f(d) { return (d.getMonth() + 1) + '.' + d.getDate(); }
+    return f(s) + ' ~ ' + f(e);
+  }
+  function renderWeeklyCard() {
+    if (!$('myWeeklyCard')) return;
+    var p = ptsLoad(), w = ptsWeeklyCompute(p);
+    setText($('myWeekRange'), ptsWeekRangeText());
+    var list = $('myWeeklyList');
+    if (list) {
+      clearNode(list);
+      var rows = [
+        { k: 'attend', t: '출석 체크하기', s: '이번 주 1회 출석', done: w.attend },
+        { k: 'guide', t: '내 길 · 그린 웨이브 안내 1회', s: '출발 안내를 시작하면 완료', done: w.guide },
+        { k: 'measure', t: '신호 실측·보정 1회', s: '신호 맞추기로 보정을 마치면 완료', done: w.measure }
+      ];
+      rows.forEach(function (r) {
+        var row = ce('div', 'wk-row' + (r.done ? ' done' : ''));
+        row.setAttribute('data-k', r.k);
+        row.setAttribute('data-done', r.done ? '1' : '0');
+        row.setAttribute('role', 'listitem');
+        row.appendChild(ce('span', 'wk-check', r.done ? '✓' : ''));
+        var tx = ce('span', 'wk-txt');
+        tx.appendChild(ce('b', '', r.t));
+        tx.appendChild(ce('small', '', r.s));
+        row.appendChild(tx);
+        row.appendChild(ce('span', 'wk-state', r.done ? '완료' : '남음'));
+        list.appendChild(row);
+      });
+    }
+    var btn = $('myWeeklyClaim');
+    if (btn) {
+      var can = w.allDone && !w.claimed;
+      btn.disabled = !can;
+      btn.classList.toggle('on', can);
+      btn.classList.toggle('done', w.claimed);
+      btn.textContent = w.claimed ? '이번 주 올클리어 완료 ✓' : '올클리어 보너스 +30 P 받기';
+    }
+    var left = 3 - (w.attend ? 1 : 0) - (w.guide ? 1 : 0) - (w.measure ? 1 : 0);
+    setText($('myWeekHint'), w.claimed ? '이번 주 보너스 받음 · 다음 주 월요일에 새 미션이 열려요' : (w.allDone ? '3칸 모두 완료! 올클리어 보너스를 받아 가세요' : left + '칸 남았어요 · 3칸 모두 채우면 보너스가 열려요'));
+  }
+  function ptsClaimWeekly() {
+    var r = ptsEarn('weekly', '주간 3칸 미션 올클리어 보너스');
+    if (r.ok) {
+      GW._ptsToastAt = Date.now();
+      toast('주간 3칸 미션 올클리어! +' + r.amt + ' P', null, 'pts');
+    } else if (r.msg) toast(r.msg, null, 'info');
+    renderWeeklyCard();
+    return r;
+  }
+  /* 내 길 안내 시작 → 주간 미션 ② 완료 기록 */
+  function pointsWeeklyGuide() {
+    var p = ptsLoad(), w = ptsWeeklyEnsure(p);
+    if (w.guide) return false;
+    w.guide = true;
+    ptsSave(p);
+    if (sheetMode === 'my') renderWeeklyCard();
+    return true;
   }
   /* 내 길 첫 안내 완료 보너스(하루 1회) — gwStartGuidance → walkAddStart 에서 호출 */
   function pointsTripBonus() {
@@ -9588,9 +9829,14 @@
     var mEarn = Math.max(0, Math.round(+p.dayEarn.measure || 0));
     var cEarn = Math.max(0, Math.round(+p.dayEarn.comment || 0));
     var msEarn = Math.max(0, Math.round(+p.dayEarn.mission || 0));
+    var atEarn = Math.max(0, Math.round(+p.dayEarn.attend || 0));
+    var stEarn = Math.max(0, Math.round(+p.dayEarn.streak || 0));
+    var wkEarn = Math.max(0, Math.round(+p.dayEarn.weekly || 0));
     var tEarn = (p.tripDay === p.day) ? PTS_TRIP_AMT : 0;
-    setText($('myPtsSub'), '오늘 +' + fmtN(mEarn + cEarn + msEarn + tEarn) + ' P · 실측 ' + fmtN(mEarn) + '/' + PTS_DAILY_CAP.measure + ' · 제보 ' + fmtN(cEarn) + '/' + PTS_DAILY_CAP.comment + (msEarn > 0 ? ' · 미션 +' + fmtN(msEarn) : ''));
+    setText($('myPtsSub'), '오늘 +' + fmtN(mEarn + cEarn + msEarn + tEarn + atEarn + stEarn + wkEarn) + ' P · 실측 ' + fmtN(mEarn) + '/' + PTS_DAILY_CAP.measure + ' · 제보 ' + fmtN(cEarn) + '/' + PTS_DAILY_CAP.comment + (msEarn > 0 ? ' · 미션 +' + fmtN(msEarn) : '') + (atEarn > 0 ? ' · 출석 +' + fmtN(atEarn) : '') + (stEarn > 0 ? ' · 연속 보너스 +' + fmtN(stEarn) : '') + (wkEarn > 0 ? ' · 주간 +' + fmtN(wkEarn) : ''));
     setText($('myPtsEquipped'), '장착 중 · ' + eq.skin.ico + ' ' + eq.skin.name + ' · ' + eq.bg.ico + ' ' + eq.bg.name + ' · ' + eq.title.ico + ' ' + eq.title.name);
+    renderAttendUI();
+    renderWeeklyCard();
     var box = $('myPtsLedger'); if (!box) return;
     clearNode(box);
     var rows = (p.ledger || []).slice(0, PTS_LEDGER_SHOW);
@@ -9629,6 +9875,7 @@
   function renderShopModal() {
     var m = $('shopModal'); if (!m || m.hidden) return;
     var p = ptsLoad(), eq = ptsEquipped(p);
+    renderAttendUI();   // 상점 모달 진입점: 7일 출석 도장판
     setText($('shopBal'), fmtN(p.balance));
     setText($('shopTitle'), shopUi.tab === 'coupon' ? '쿠폰 교환소' : '꾸미기 상점');
     $('shopTabItems').classList.toggle('on', shopUi.tab === 'items');
@@ -9805,7 +10052,7 @@
     }
     walkDayRec(o, k);
     walkSave(o);
-    pointsCheckStreak();   // 3일 +20 P · 7일 +50 P (마일스톤 1회만)
+    /* 연속 출석 보너스(3일 +20 P · 7일 +50 P)는 v2027.01.06 부터 MY 탭 「7일 출석 도장판」 버튼으로 받는다(하루 1회 · 중복 불가). */
   }
   function walkStreak(o) {
     var set = {};
@@ -9847,6 +10094,7 @@
     if (s > 0) r.savedSec += s;
     walkSave(o);
     pointsTripBonus();   // 내 길 첫 안내 완료 +10 P (하루 1회)
+    pointsWeeklyGuide(); // 주간 3칸 미션 ② 내 길 · 그린 웨이브 안내 1회
     walkRefreshUI();
   }
   function walkAddSaved(savedWaitSec) {
@@ -9956,11 +10204,69 @@
     setText($('mySavedSub'), s.has
       ? ('오늘 ' + savedFmt(s.todaySec) + ' · 출발 안내 ' + fmtN(s.weekGuide) + '번 · 초록 통과 ' + fmtN(s.weekPass) + '회')
       : '첫 길 안내 후 자동 계산돼요');
+    var cb = greenComboLoad();
+    setText($('mySavedCombo'), cb.best > 0 ? ('🔥 최고 ' + cb.best + '연속 초록 · 대기 없이 연달아 통과') : '🔥 최고 0연속 초록 · 아직 기록 없음');
     var empty = $('mySavedEmpty'); if (empty) empty.hidden = s.has;
     var acts = $('mySavedActs'); if (acts) acts.hidden = !s.has;
     var card = $('mySavedCard'); if (card) card.setAttribute('data-has', s.has ? '1' : '0');
   }
   function savedRefreshUI() { renderSavedReport(); }
+
+  /* ─────────── 연속 초록불 콤보 (kr_green_combo_v1 · 100% localStorage · 지어낸 기록 0) ───────────
+     · 내 길 · 그린 웨이브 안내 중 「대기 없이 초록불(≥5초 남음) 통과」가 이어질 때만 현재 연속 수(cur)가 1씩 늘어난다.
+     · 빨강·점멸에서 기다렸거나 초록이 5초 미만이면 연속이 끊긴다(cur=0). 최고 기록(best)은 내려가지 않는다.
+     · 2연속 이상이면 HUD 배지·토스트로 「N연속 초록불!」을 보여 준다. 서버로는 아무것도 보내지 않는다. */
+  function greenComboLoad() {
+    var c = readJson(PTS_COMBO_LS, null);
+    if (!c || typeof c !== 'object' || Array.isArray(c)) c = {};
+    c.best = Math.max(0, Math.round(+c.best || 0));
+    c.cur = Math.max(0, Math.round(+c.cur || 0));
+    c.at = Math.max(0, Math.round(+c.at || 0));
+    return c;
+  }
+  function greenComboSave(c) { writeJson(PTS_COMBO_LS, c); }
+  function gwComboPaintHud() {
+    var c = greenComboLoad();
+    var el = $('nhCombo');
+    if (!el) return;
+    var show = !!(GW.nav && c.cur >= 2);
+    el.hidden = !show;
+    if (show) {
+      el.textContent = '🔥 ' + c.cur + '연속 초록불!';
+      el.setAttribute('data-n', String(c.cur));
+    }
+    var cue = $('nhCue');
+    if (cue && show) cue.hidden = true;   // 콤보 배지가 보일 땐 큐 문구를 잠시 숨겨 한 줄을 지킨다
+  }
+  function greenComboCount(remainSec) {
+    var c = greenComboLoad();
+    var sec = +remainSec || 0;
+    if (sec >= PTS_COMBO_MIN_SEC) c.cur += 1;
+    else c.cur = 0;
+    if (c.cur > c.best) c.best = c.cur;
+    c.at = Date.now();
+    greenComboSave(c);
+    if (c.cur >= 2) {
+      GW._comboToastAt = Date.now();
+      toast('🔥 ' + c.cur + '연속 초록불! · 대기 없이 통과했어요', null, 'pts');
+    }
+    gwComboPaintHud();
+    renderSavedReport();
+    return c;
+  }
+  function greenComboBreak() {
+    var c = greenComboLoad();
+    if (c.cur > 0) { c.cur = 0; c.at = Date.now(); greenComboSave(c); }
+    gwComboPaintHud();
+    return c;
+  }
+  function greenComboReset() {
+    var c = greenComboLoad();
+    c.cur = 0; c.at = Date.now();
+    greenComboSave(c);
+    gwComboPaintHud();
+    return c;
+  }
 
   /* ── 아낀 시간 한 장 공유 카드 (canvas 1080×1350 → PNG · Web Share API · 개인정보 0) ── */
   function savedCardDraw(cv) {
@@ -12937,6 +13243,9 @@
       walkAddPassed();
       var est = savedPassEstimate(it);
       if (est > 0) savedTimeAdd(est, 'pass');
+      greenComboCount(ev.remainSec);   // 초록불(≥5초) 대기 없이 통과 → 연속 +1 (5초 미만이면 끊김)
+    } else {
+      greenComboBreak();               // 빨강·점멸에서 기다렸다 → 연속 초록불 끊김
     }
   }
   /* 출발 카운트다운을 거쳐 출발했으면 그 때 계산한 절약 대기를 이어받고, 바로 출발했으면 지금 기준으로 계산한다 */
@@ -12952,8 +13261,10 @@
     gwClosePick(true); gwCloseModal(); gwCancelCountdown(true);
     if (route.id && !route.preview) gwMarkLastRoute(route.id);
     GW.nav = { key: gwRouteKey(route), route: route, idx: 0, prevDist: null, baseDist: null, reached: {}, alerted: {}, simPos: null, poly: null, polyBg: null, pins: [], nextOverlay: null, startedAt: Date.now(), startedTracking: false, arrivedAnnounced: false };
+    greenComboReset();   // 새 안내를 시작하면 현재 연속 초록불은 0부터 (최고 기록은 유지)
     var hud = $('navHud');
     if (hud) { hud.hidden = false; hud.removeAttribute('data-stage'); }
+    gwComboPaintHud();
     document.body.classList.add('gw-nav-on');
     gwUpdateNavToggles();
     gwVoiceSay('보행자 신호 안내를 시작할게요', true);
@@ -12986,6 +13297,7 @@
     gwClearRouteDraw();
     GW.nav = null;
     var hud = $('navHud'); if (hud) hud.hidden = true;
+    gwComboPaintHud();
     document.body.classList.remove('gw-nav-on');
     if (wasTracking && tracking) stopTracking(false);
     if (!silent) toast('안내를 종료했어요');
@@ -13069,6 +13381,7 @@
     if (hud.getAttribute('data-stage') !== stage) hud.setAttribute('data-stage', stage);
     setText($('nhState'), stateTxt);
     var cue = $('nhCue'); if (cue) { setText(cue, cueTxt); cue.hidden = !cueTxt; }
+    gwComboPaintHud();   // 2연속 이상이면 콤보 배지 표시(그 때 큐 문구는 숨김)
     var nx = $('nhNext');
     if (nx) {
       if (n.idx < sigs.length - 1) {
@@ -13762,7 +14075,55 @@
         note: $('scmNote') ? $('scmNote').textContent : '', sub: $('scmSub') ? $('scmSub').textContent : '',
         myWeek: $('mySavedWeek') ? $('mySavedWeek').textContent : '', mySub: $('mySavedSub') ? $('mySavedSub').textContent : '',
         myActsHidden: $('mySavedActs') ? $('mySavedActs').hidden : null, myEmptyHidden: $('mySavedEmpty') ? $('mySavedEmpty').hidden : null,
+        comboSavedLine: $('mySavedCombo') ? $('mySavedCombo').textContent : '',
         tripsCard: $('gwSavedCard') ? $('gwSavedCard').textContent : ''
+      };
+    },
+    /* 7일 출석 도장판 · 주간 3칸 미션 · 연속 초록불 콤보 검증용 훅 */
+    attend: function () { return ptsAttend(); },
+    attendState: function () {
+      var p = ptsLoad(), st = ptsAttState(p);
+      var slots = (function () {
+        var out = [], els = document.querySelectorAll('#myAttBoard .att-slot');
+        for (var i = 0; i < els.length; i++) out.push({ d: els[i].getAttribute('data-day'), s: els[i].getAttribute('data-state'), t: els[i].textContent });
+        return out;
+      })();
+      var ss = (function () {
+        var out = [], els = document.querySelectorAll('#shopAttBoard .att-slot');
+        for (var i = 0; i < els.length; i++) out.push({ d: els[i].getAttribute('data-day'), s: els[i].getAttribute('data-state'), t: els[i].textContent });
+        return out;
+      })();
+      return {
+        attendedToday: st.attendedToday, run: st.run, filled: st.filled, slotToday: st.slotToday, cycleStart: st.cycleStart,
+        days: p.att.days.slice(), balance: p.balance,
+        slots: slots, shopSlots: ss,
+        streakTxt: $('myAttStreak') ? $('myAttStreak').textContent : '', sub: $('myAttSub') ? $('myAttSub').textContent : '',
+        btnDisabled: $('myAttBtn') ? $('myAttBtn').disabled : null, btnTxt: $('myAttBtn') ? $('myAttBtn').textContent : '',
+        shopBtnDisabled: $('shopAttBtn') ? $('shopAttBtn').disabled : null, shopBtnTxt: $('shopAttBtn') ? $('shopAttBtn').textContent : '',
+        shopOpen: !!(shopUi.open && $('shopModal') && !$('shopModal').hidden)
+      };
+    },
+    weekly: function () {
+      var p = ptsLoad(), w = ptsWeeklyCompute(p);
+      var rows = [];
+      var els = document.querySelectorAll('#myWeeklyList .wk-row');
+      for (var i = 0; i < els.length; i++) rows.push({ k: els[i].getAttribute('data-k'), done: els[i].getAttribute('data-done') === '1', txt: els[i].textContent });
+      return {
+        week: w.week, attend: w.attend, guide: w.guide, measure: w.measure, claimed: w.claimed, allDone: w.allDone,
+        range: $('myWeekRange') ? $('myWeekRange').textContent : '', rows: rows,
+        claimDisabled: $('myWeeklyClaim') ? $('myWeeklyClaim').disabled : null, claimTxt: $('myWeeklyClaim') ? $('myWeeklyClaim').textContent : '',
+        hint: $('myWeekHint') ? $('myWeekHint').textContent : '',
+        raw: p.weekly
+      };
+    },
+    claimWeekly: function () { return ptsClaimWeekly(); },
+    combo: function () {
+      var c = greenComboLoad();
+      return {
+        cur: c.cur, best: c.best, at: c.at,
+        hudHidden: $('nhCombo') ? $('nhCombo').hidden : null, hudText: $('nhCombo') ? $('nhCombo').textContent : '',
+        cueHidden: $('nhCue') ? $('nhCue').hidden : null,
+        savedLine: $('mySavedCombo') ? $('mySavedCombo').textContent : ''
       };
     },
     bigClockState: function () { return bigClockState(); },
