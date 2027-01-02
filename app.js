@@ -7586,7 +7586,10 @@
      · 저장한 집·길·걸음 속도는 이 기기(localStorage)에만 보관한다 (서버 전송 없음)
      · 신호 예측은 기존 신호 계산(stateAt·getCfg·itemState)을 그대로 쓴다
      ═══════════════════════════════════════════════════════════════════ */
-  var GW_LS = { places: 'kr_gw_places', routes: 'kr_gw_routes', pace: 'kr_gw_pace', sound: 'kr_gw_sound', notify: 'kr_gw_notify' };
+  var GW_LS = {
+    places: 'kr_gw_places', routes: 'kr_gw_routes', pace: 'kr_gw_pace', sound: 'kr_gw_sound', notify: 'kr_gw_notify',
+    wxpace: 'kr_gw_wxpace', voice: 'kr_gw_voice', vib: 'kr_gw_vib', quick: 'kr_gw_quick', last: 'kr_gw_last'
+  };
   var GW_PACES = [
     { v: 0.9, label: '느리게' },
     { v: 1.2, label: '보통' },
@@ -7603,10 +7606,14 @@
   var GW_MAX_SUGGEST = 6;   // 길 주변 자동 추천 신호 상한
   var GW = {
     places: [], routes: [], pace: 1.2, sound: true, notify: false,
+    wxpace: true, voice: true, vib: true, quickFold: false,
     view: 'list', selectedId: null, preview: null,
     draft: null, pick: null,
     countdown: null, nav: null, simPos: null,
-    lastTick: 0, notifyHint: '', ready: false
+    lastTick: 0, notifyHint: '', ready: false,
+    weather: null, reports: null, lastRouteId: '',
+    voiceLog: [], vibLog: [], aiCache: {},
+    _wxBusy: false, _wxFailKey: '', _wxFailAt: 0, _wxLastKey: '', _quickAt: 0, _aiLastAt: 0, _voiceAt: 0
   };
   var gwArmed = { place: '', placeAt: 0, route: '', routeAt: 0 };
   var gwNotifyReqSeq = 0;
@@ -7629,23 +7636,81 @@
       (Array.isArray(r.signals) ? r.signals : []).forEach(function (s) {
         if (s && s.id) sigs.push({ id: String(s.id), title: String(s.title || '횡단보도'), road: String(s.road || ''), lat: +s.lat, lon: +s.lon, region: String(s.region || '') });
       });
-      GW.routes.push({
+      var rec = {
         id: r.id || gwUid('r'), name: String(r.name || '내 길').slice(0, 30),
         origin: { label: String(r.origin.label || '출발'), lat: +r.origin.lat, lon: +r.origin.lon },
         dest: { label: String(r.dest.label || '도착'), lat: +r.dest.lat, lon: +r.dest.lon },
         signals: sigs, updatedAt: r.updatedAt || 0
-      });
+      };
+      var pth = gwReadPath(r.path);
+      if (pth) {
+        rec.path = pth;
+        rec.road = (r.road && isNum(r.road.distM)) ? { src: 'osm-foot', distM: Math.round(+r.road.distM), durSec: Math.round(+r.road.durSec || 0), at: r.road.at || 0 } : { src: 'osm-foot', distM: 0, durSec: 0, at: 0 };
+        var alts = gwReadAlts(r.alts);
+        if (alts && alts.length > 1) { rec.alts = alts; rec.altIdx = Math.max(0, Math.min(alts.length - 1, Math.round(+r.altIdx || 0))); }
+      }
+      GW.routes.push(rec);
     });
     var pc = Number(readJson(GW_LS.pace, 1.2)); GW.pace = (pc >= 0.6 && pc <= 2.2) ? pc : 1.2;
     GW.sound = readJson(GW_LS.sound, true) !== false;
     GW.notify = readJson(GW_LS.notify, false) === true;
+    GW.wxpace = readJson(GW_LS.wxpace, true) !== false;
+    GW.voice = readJson(GW_LS.voice, true) !== false;
+    GW.vib = readJson(GW_LS.vib, true) !== false;
+    GW.quickFold = readJson(GW_LS.quick, false) === true;
+    GW.lastRouteId = String(readJson(GW_LS.last, '') || '');
     GW.ready = true;
   }
+  /* 저장 형태로 정리(내부 캐시 필드 제외) — 경로 좌표는 [lat,lon] 5자리 */
+  function gwPackSig(s) { return { id: String(s.id), title: String(s.title || '횡단보도'), road: String(s.road || ''), lat: +s.lat, lon: +s.lon, region: String(s.region || '') }; }
+  function gwSigCopy(s) { return { id: String(s.id), title: String(s.title || '횡단보도'), road: String(s.road || ''), lat: +s.lat, lon: +s.lon, region: String(s.region || '') }; }
+  function gwPackPath(path) {
+    if (!path || path.length < 2) return null;
+    var out = [];
+    for (var i = 0; i < path.length; i++) out.push([+(+path[i][0]).toFixed(5), +(+path[i][1]).toFixed(5)]);
+    return out;
+  }
+  function gwReadPath(a) {
+    if (!Array.isArray(a) || a.length < 2) return null;
+    var out = [];
+    for (var i = 0; i < a.length; i++) {
+      var p = a[i];
+      if (!Array.isArray(p) || p.length < 2 || !isFinite(+p[0]) || !isFinite(+p[1]) || Math.abs(+p[0]) > 90 || Math.abs(+p[1]) > 180) return null;
+      out.push([+p[0], +p[1]]);
+    }
+    return out;
+  }
+  function gwReadAlts(a) {
+    if (!Array.isArray(a) || a.length < 2) return null;
+    var out = [];
+    for (var i = 0; i < a.length && out.length < 4; i++) {
+      var x = a[i]; if (!x) continue;
+      var pth = gwReadPath(x.path); if (!pth) continue;
+      var sigs = [];
+      (Array.isArray(x.signals) ? x.signals : []).forEach(function (sg) { if (sg && sg.id && isNum(sg.lat) && isNum(sg.lon)) sigs.push(gwSigCopy(sg)); });
+      out.push({ label: String(x.label || ('후보 ' + (i + 1))).slice(0, 30), distM: Math.round(+x.distM || 0), durSec: Math.round(+x.durSec || 0), path: pth, signals: sigs });
+    }
+    return out.length > 1 ? out : null;
+  }
+  function gwPackRoute(r) {
+    var out = { id: r.id, name: r.name, origin: { label: r.origin.label, lat: r.origin.lat, lon: r.origin.lon }, dest: { label: r.dest.label, lat: r.dest.lat, lon: r.dest.lon }, signals: (r.signals || []).map(gwSigCopy), updatedAt: r.updatedAt || 0 };
+    var pth = gwPackPath(r.path);
+    if (pth) {
+      out.path = pth;
+      out.road = r.road ? { src: 'osm-foot', distM: Math.round(+r.road.distM || 0), durSec: Math.round(+r.road.durSec || 0), at: r.road.at || 0 } : null;
+      if (r.alts && r.alts.length > 1) {
+        out.alts = r.alts.map(function (a) { return { label: a.label || '', distM: Math.round(+a.distM || 0), durSec: Math.round(+a.durSec || 0), path: gwPackPath(a.path) || a.path, signals: (a.signals || []).map(gwSigCopy) }; });
+        out.altIdx = Math.max(0, Math.round(+r.altIdx || 0));
+      }
+    }
+    return out;
+  }
   function gwSavePlaces() { writeJson(GW_LS.places, GW.places); }
-  function gwSaveRoutes() { writeJson(GW_LS.routes, GW.routes); }
+  function gwSaveRoutes() { writeJson(GW_LS.routes, GW.routes.map(gwPackRoute)); }
   function gwSavePace() { writeJson(GW_LS.pace, GW.pace); }
   function gwSaveSound() { writeJson(GW_LS.sound, GW.sound); }
   function gwSaveNotify() { writeJson(GW_LS.notify, GW.notify); }
+  function gwSavePref(k, v) { writeJson(GW_LS[k], v); }
 
   /* ─────────── 작은 도우미 ─────────── */
   function gwPaceLabel(v) { var p = GW_PACES[0]; GW_PACES.forEach(function (x) { if (Math.abs(x.v - v) < Math.abs(p.v - v)) p = x; }); return p; }
@@ -7695,19 +7760,31 @@
     return { phase: 'green', stage: 'green', pass: false, remainSec: rem, waitSec: rem + cfg.red };
   }
 
-  /* 길 위 신호별 도보 거리·도착 시간 (직선거리 × 1.25 도보 보정) */
+  /* 길 위 신호별 도보 거리·도착 시간
+     · 실제 도로 경로(route.path)가 있으면 경로를 따라 잰 거리(투영 40m 안), 없으면 직선거리 × 1.25
+     · 걸음 속도는 날씨 자동 보정(gwEffPace)을 그대로 반영한다 */
   function gwTiming(route) {
     var o = route.origin, out = [], cum = 0;
+    var pm = gwRoutePM(route);
+    var pace = gwEffPace();
     var prev = { lat: o.lat, lon: o.lon };
     for (var i = 0; i < route.signals.length; i++) {
       var s = route.signals[i];
-      cum += haversine(prev.lat, prev.lon, s.lat, s.lon) * GW_WALK;
-      out.push({ sig: s, it: gwFindItem(s), distM: cum, etaSec: cum / GW.pace });
+      var onPath = false;
+      if (pm) {
+        var pr = gwPathProject(route.path, pm.cum, s.lat, s.lon);
+        if (pr.perp <= 40 && pr.d >= 0 && pr.d <= pm.total + 30) { cum = pr.d; onPath = true; }
+      }
+      if (!onPath) cum += haversine(prev.lat, prev.lon, s.lat, s.lon) * GW_WALK;
+      if (i > 0 && cum < out[i - 1].distM) cum = out[i - 1].distM;
+      out.push({ sig: s, it: gwFindItem(s), distM: cum, etaSec: cum / pace });
       prev = { lat: s.lat, lon: s.lon };
     }
-    var totalM = cum + haversine(prev.lat, prev.lon, route.dest.lat, route.dest.lon) * GW_WALK;
+    var totalM;
+    if (pm) totalM = Math.max(pm.total, cum);
+    else totalM = cum + haversine(prev.lat, prev.lon, route.dest.lat, route.dest.lon) * GW_WALK;
     var allResolved = out.every(function (x) { return !!x.it; });
-    return { items: out, totalM: totalM, totalSec: totalM / GW.pace, allResolved: allResolved };
+    return { items: out, totalM: totalM, totalSec: totalM / pace, allResolved: allResolved, onRoad: !!pm };
   }
   function gwEvalDeparture(timing, nowMs, d) {
     var passed = 0, wait = 0, items = [];
@@ -7814,6 +7891,900 @@
     });
   }
 
+  /* ═══════════════════════════════════════════════════════════════════
+     실제 보행 도로 길안내(OpenStreetMap FOSSGIS routed-foot) · 후보 비교
+     · 날씨(Open-Meteo) 자동 걸음 속도 보정 · 1초 출발 카드 · 음성·진동 코칭
+     · 모두 무료·키 없음. 실패하면 조용히 기존(직선 추정) 방식으로 폴백한다.
+     ═══════════════════════════════════════════════════════════════════ */
+  var GW_ROUTE_API = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
+  var GW_ROUTE_TIMEOUT_MS = 5000;
+  var GW_WX_API = 'https://api.open-meteo.com/v1/forecast';
+  var GW_WX_TTL_MS = 10 * 60 * 1000;
+  var GW_WX_SS = 'kr_gw_wx';
+  var GW_MATCH_M = 30;          // 길 위 30m 안의 보행신호만 경로에 담는다
+  var GW_PATH_TOL_M = 3;        // 경로 단순화 허용 오차(m)
+  var GW_ALT_MAX = 3;
+  var GW_AI_LS = 'kr_gw_ai';
+  var GW_AI_DAILY_MAX = 20;
+  var GW_AI_TIMEOUT_MS = 12000;
+  var GW_AI_COOLDOWN_MS = 4000;
+  var GW_VIB_PASS = [55];
+  var GW_VIB_WAIT = [55, 90, 55];
+
+  /* ─────────── 공통: 타임아웃 있는 JSON GET ─────────── */
+  function gwFetchJson(url, timeoutMs) {
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = 0;
+    if (ctrl) timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, timeoutMs || 5000);
+    var opt = { method: 'GET', cache: 'no-store' };
+    if (ctrl) opt.signal = ctrl.signal;
+    return fetch(url, opt).then(function (r) {
+      if (timer) clearTimeout(timer);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }, function (e) { if (timer) clearTimeout(timer); throw e; });
+  }
+
+  /* ─────────── 경로 좌표 도우미 (경로 누적 거리·투영·단순화) ─────────── */
+  function gwPathCum(path) {
+    var cum = [0], total = 0;
+    for (var i = 1; i < path.length; i++) {
+      total += haversine(path[i - 1][0], path[i - 1][1], path[i][0], path[i][1]);
+      cum.push(total);
+    }
+    return { cum: cum, total: total };
+  }
+  /* 점 → 경로(폴리라인) 최단 투영: 경로 시작부터의 거리 d(m), 경로까지 수직거리 perp(m) */
+  function gwPathProject(path, cum, lat, lon) {
+    var best = null;
+    for (var i = 1; i < path.length; i++) {
+      var a = path[i - 1], b = path[i];
+      var lat0 = (a[0] + b[0]) / 2 * Math.PI / 180;
+      var kx = 111320 * Math.cos(lat0), ky = 110540;
+      var ax = a[1] * kx, ay = a[0] * ky, bx = b[1] * kx, by = b[0] * ky;
+      var vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+      var px = lon * kx, py = lat * ky;
+      var t = L2 > 0.0001 ? ((px - ax) * vx + (py - ay) * vy) / L2 : 0;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      var qx = ax + t * vx, qy = ay + t * vy;
+      var perp = Math.sqrt((px - qx) * (px - qx) + (py - qy) * (py - qy));
+      if (!best || perp < best.perp) best = { perp: perp, d: cum[i - 1] + t * Math.sqrt(L2) };
+    }
+    return best || { perp: 9e9, d: 0 };
+  }
+  /* Douglas–Peucker 단순화 — 좌표 수를 줄여 저장·통신을 가볍게(오차 ≤ 3m) */
+  function gwSimplifyPath(pts, tolM) {
+    if (!pts || pts.length <= 2) return pts ? pts.slice() : pts;
+    var tol = tolM || GW_PATH_TOL_M, tol2 = tol * tol;
+    var lat0 = pts[0][0] * Math.PI / 180, kx = 111320 * Math.cos(lat0), ky = 110540;
+    var keep = new Array(pts.length); keep[0] = true; keep[pts.length - 1] = true;
+    var stack = [[0, pts.length - 1]];
+    while (stack.length) {
+      var seg = stack.pop(), s = seg[0], e = seg[1];
+      if (e - s < 2) continue;
+      var ax = pts[s][1] * kx, ay = pts[s][0] * ky, bx = pts[e][1] * kx, by = pts[e][0] * ky;
+      var vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+      var maxD = -1, idx = -1;
+      for (var i = s + 1; i < e; i++) {
+        var px = pts[i][1] * kx, py = pts[i][0] * ky;
+        var t = L2 > 0 ? ((px - ax) * vx + (py - ay) * vy) / L2 : 0;
+        if (t < 0) t = 0; else if (t > 1) t = 1;
+        var dx = px - (ax + t * vx), dy = py - (ay + t * vy), d2 = dx * dx + dy * dy;
+        if (d2 > maxD) { maxD = d2; idx = i; }
+      }
+      if (maxD > tol2 && idx > 0) { keep[idx] = true; stack.push([s, idx]); stack.push([idx, e]); }
+    }
+    var out = [];
+    for (var j = 0; j < pts.length; j++) if (keep[j]) out.push(pts[j]);
+    return out;
+  }
+  /* 경로의 누적 거리 캐시(경로 배열이 바뀌면 다시 계산) */
+  function gwRoutePM(route) {
+    if (!route || !route.path || route.path.length < 2) return null;
+    if (route._pm && route._pmPath === route.path) return route._pm;
+    var pm = gwPathCum(route.path);
+    route._pm = pm; route._pmPath = route.path;
+    return pm;
+  }
+
+  /* ─────────── OSM 보행 라우팅(routed-foot) — 실제 도로 GeoJSON 후보 ─────────── */
+  function gwOsrmFoot(o, d) {
+    if (!gwValidLL(o) || !gwValidLL(d)) return Promise.resolve({ ok: false, routes: [] });
+    var url = GW_ROUTE_API + '/' + (+o.lon).toFixed(6) + ',' + (+o.lat).toFixed(6) + ';' + (+d.lon).toFixed(6) + ',' + (+d.lat).toFixed(6)
+      + '?overview=full&geometries=geojson&alternatives=true&steps=false';
+    return gwFetchJson(url, GW_ROUTE_TIMEOUT_MS).then(function (j) {
+      if (!j || j.code !== 'Ok' || !j.routes || !j.routes.length) return { ok: false, routes: [], code: (j && j.code) || '' };
+      var out = [];
+      j.routes.slice(0, GW_ALT_MAX).forEach(function (rt) {
+        var g = rt && rt.geometry && rt.geometry.coordinates;
+        if (!g || g.length < 2) return;
+        var pts = [];
+        for (var i = 0; i < g.length; i++) {
+          var la = +g[i][1], lo = +g[i][0];
+          if (!isFinite(la) || !isFinite(lo)) continue;
+          pts.push([+la.toFixed(5), +lo.toFixed(5)]);
+        }
+        if (pts.length < 2) return;
+        out.push({ distM: Math.round(+rt.distance || 0), durSec: Math.round(+rt.duration || 0), path: gwSimplifyPath(pts, GW_PATH_TOL_M) });
+      });
+      return out.length ? { ok: true, routes: out } : { ok: false, routes: [] };
+    }, function () { return { ok: false, routes: [] }; });
+  }
+
+  /* 경로(폴리라인) 위 30m 안의 보행신호 찾기 — 경로 순서대로, 같은 교차로는 횡단보도 하나로 합침 */
+  function gwPathSignals(path) {
+    if (!INDEX || !path || path.length < 2) return Promise.resolve([]);
+    var latMin = 90, latMax = -90, lonMin = 180, lonMax = -180;
+    for (var i = 0; i < path.length; i++) {
+      if (path[i][0] < latMin) latMin = path[i][0]; if (path[i][0] > latMax) latMax = path[i][0];
+      if (path[i][1] < lonMin) lonMin = path[i][1]; if (path[i][1] > lonMax) lonMax = path[i][1];
+    }
+    var padLat = 0.0007, padLon = 0.0009;
+    var cands = REGIONS.filter(function (r) {
+      var b = r.bbox; if (!b) return false;
+      return !(b[2] < latMin - padLat || b[0] > latMax + padLat || b[3] < lonMin - padLon || b[1] > lonMax + padLon);
+    });
+    if (cands.length > 10) {
+      var mid = path[Math.floor(path.length / 2)];
+      cands.sort(function (a, b) { return haversine(mid[0], mid[1], a.center[0], a.center[1]) - haversine(mid[0], mid[1], b.center[0], b.center[1]); });
+      cands = cands.slice(0, 10);
+    }
+    if (!cands.length) return Promise.resolve([]);
+    var pm = gwPathCum(path);
+    return Promise.all(cands.map(function (r) { return getShard(r.code).catch(function () { return null; }); })).then(function (shards) {
+      var found = [];
+      shards.forEach(function (sh) {
+        if (!sh) return;
+        sh.items.forEach(function (it) {
+          if (!gwIsPedSignal(it)) return;
+          var pr = gwPathProject(path, pm.cum, it.lat, it.lon);
+          if (!pr || pr.perp > GW_MATCH_M) return;
+          found.push({ it: it, along: pr.d, perp: pr.perp });
+        });
+      });
+      var kept = gwDedupeCorridor(found).slice(0, 10);
+      kept.sort(function (a, b) { return a.along - b.along; });
+      return kept.map(function (f) {
+        return { id: f.it.id, title: f.it.title || '횡단보도', road: f.it.road || '', lat: f.it.lat, lon: f.it.lon, region: f.it.region || '', alongM: Math.round(f.along) };
+      });
+    }, function () { return []; });
+  }
+
+  /* ─────────── 후보 비교(거리·신호 대기·도착 예상) ─────────── */
+  function gwCandWaitText(o) {
+    if (!o) return '';
+    if (o.waitSec == null) return o.nSig ? '신호 계산 중…' : '보행신호 없음';
+    if (o.bestD > 0) return o.bestD + '초 뒤 출발 ' + o.nSig + '곳 중 ' + o.passed + '곳 초록불 · 대기 약 ' + Math.round(o.waitSec) + '초';
+    return '지금 출발 ' + o.nSig + '곳 중 ' + o.passed + '곳 통과 · ' + (o.waitSec > 0.5 ? '대기 약 ' + Math.round(o.waitSec) + '초' : '대기 0초');
+  }
+  function gwCandEval(origin, dest, path, sigs, now) {
+    var r = { origin: origin, dest: dest, path: path, signals: sigs || [] };
+    var timing = gwTiming(r);
+    var n = timing.items.length;
+    var opt = (timing.allResolved && n) ? gwOptimize(timing, now) : null;
+    var o = {
+      timing: timing, opt: opt, distM: Math.round(timing.totalM), walkSec: timing.totalSec, nSig: n,
+      waitSec: opt ? opt.best.waitSec : null, bestD: opt ? opt.best.d : null,
+      passed: opt ? opt.best.passed : null, nowPassed: opt ? opt.now.passed : null, nowWait: opt ? opt.now.waitSec : null
+    };
+    o.arriveSec = opt ? (opt.best.d + timing.totalSec + opt.best.waitSec) : timing.totalSec;
+    o.waitTxt = gwCandWaitText(o);
+    return o;
+  }
+  /* 후보 이름표: 최단 길 / 신호 대기 적은 길 / 가장 빠른 길 */
+  function gwLabelCands(cands) {
+    if (!cands || !cands.length) return;
+    if (cands.length === 1) { cands[0].label = '추천 길'; return; }
+    var iD = 0, iW = -1, iA = 0, wTie = false, aTie = false;
+    for (var i = 1; i < cands.length; i++) {
+      if (cands[i].distM < cands[iD].distM - 0.5) iD = i;
+      if (cands[i].arriveSec < cands[iA].arriveSec - 0.5) { iA = i; aTie = false; }
+      else if (Math.abs(cands[i].arriveSec - cands[iA].arriveSec) <= 0.5 && i !== iA) aTie = true;
+    }
+    for (var j = 0; j < cands.length; j++) {
+      if (cands[j].waitSec == null) continue;
+      if (iW < 0 || cands[j].waitSec < cands[iW].waitSec - 0.5) { iW = j; wTie = false; }
+      else if (iW >= 0 && Math.abs(cands[j].waitSec - cands[iW].waitSec) <= 0.5 && j !== iW) wTie = true;
+    }
+    var any = false;
+    cands.forEach(function (c, k) {
+      var lb = [];
+      if (k === iD) lb.push('최단 길');
+      if (k === iW && !wTie) lb.push('신호 대기 적은 길');
+      if (k === iA && !aTie) lb.push('가장 빠른 길');
+      if (lb.length) any = true;
+      c._lb = lb;
+    });
+    cands.forEach(function (c, k) {
+      var lb = c._lb.length ? c._lb : [(!any && k === 0) ? '추천 길' : '다른 길'];
+      c.label = lb.join(' · ');
+      delete c._lb;
+    });
+  }
+  function gwBestCandIdx(cands) {
+    if (!cands || !cands.length) return 0;
+    var best = 0;
+    for (var i = 1; i < cands.length; i++) {
+      var a = cands[i], b = cands[best];
+      var av = a.arriveSec, bv = b.arriveSec;
+      if (av < bv - 0.5 || (Math.abs(av - bv) <= 0.5 && (a.nSig < b.nSig || (a.nSig === b.nSig && a.distM < b.distM)))) best = i;
+    }
+    return best;
+  }
+  function gwBuildCands(origin, dest, rts, now) {
+    GW._candBuilds = (GW._candBuilds || 0) + 1;
+    var cands = rts.map(function (rt) {
+      var ev = gwCandEval(origin, dest, rt.path, rt.sigs || [], now);
+      return { path: rt.path, durSec: rt.durSec || 0, sigs: rt.sigs || [], distM: ev.distM, walkSec: ev.walkSec, nSig: ev.nSig, waitSec: ev.waitSec, bestD: ev.bestD, passed: ev.passed, arriveSec: ev.arriveSec, waitTxt: ev.waitTxt, label: '' };
+    });
+    gwLabelCands(cands);
+    cands.forEach(function (c) { c.waitTxt = gwCandWaitText(c); });
+    return cands;
+  }
+  function gwAltCands(r) {
+    var now = Date.now(), out = [];
+    (r.alts || []).forEach(function (a, i) {
+      var ev = gwCandEval(r.origin, r.dest, a.path, a.signals || [], now);
+      out.push({ idx: i, label: a.label || ('후보 ' + (i + 1)), distM: ev.distM, walkSec: ev.walkSec, nSig: ev.nSig, waitSec: ev.waitSec, bestD: ev.bestD, passed: ev.passed, arriveSec: ev.arriveSec, waitTxt: ev.waitTxt });
+    });
+    return out;
+  }
+
+  /* ─────────── AI 길 추천(기존 Worker POST /api/ai/help 재사용 · 실패 시 규칙 폴백) ─────────── */
+  function gwAiUsage() {
+    var today = fmtDateYmd(new Date());
+    var u = readJson(GW_AI_LS, null);
+    if (!u || typeof u !== 'object' || u.d !== today || !(u.n >= 0)) u = { d: today, n: 0 };
+    return { d: today, n: Math.floor(u.n) };
+  }
+  function gwAiBumpUsage() { var u = gwAiUsage(); u.n += 1; writeJson(GW_AI_LS, u); return u.n; }
+  function gwAiKey(cands) {
+    var wx = GW.weather;
+    return cands.map(function (c) { return c.distM + ':' + c.nSig + ':' + (c.label || ''); }).join('|') + '#' + (wx && wx.ok ? wx.chip : '') + '#' + GW.pace.toFixed(1) + (GW.wxpace ? 'w' : '-');
+  }
+  function gwAiCleanReco(t) {
+    var s = '';
+    try { s = aiHelpClean(t); } catch (e) { s = String(t || ''); }
+    s = s.replace(/실제\s*신호등을\s*반드시\s*눈으로\s*확인하세요\.?/g, '').replace(/\s+/g, ' ').replace(/^["“]|["”]$/g, '').trim();
+    if (s.length > 140) s = s.slice(0, 138).replace(/\s+\S*$/, '') + '…';
+    return s;
+  }
+  function gwAiContext(cands, holder) {
+    var wx = GW.weather;
+    var lines = [];
+    lines.push('초록불 지도 「내 길」 보행 경로 후보 비교입니다. 출발: ' + ((holder.origin && holder.origin.label) || '출발') + ' → 도착: ' + ((holder.dest && holder.dest.label) || '도착'));
+    cands.forEach(function (c, i) {
+      var no = '①②③'.charAt(i) || ((i + 1) + '.');
+      var s = no + ' ' + c.label + ' · ' + fmtDist(Math.round(c.distM)) + ' · 도보 약 ' + Math.max(1, Math.round(c.walkSec / 60)) + '분 · 보행신호 ' + c.nSig + '곳';
+      if (c.waitSec != null) s += ' · ' + (c.bestD > 0 ? ('지금에서 ' + c.bestD + '초 뒤 출발 시 ') : '지금 출발 시 ') + c.nSig + '곳 중 ' + c.passed + '곳 초록불 통과, 총 대기 ' + Math.round(c.waitSec) + '초';
+      else s += ' · 보행신호 없음';
+      lines.push(s);
+    });
+    lines.push('현재 날씨: ' + (wx && wx.ok ? (wx.label + ' ' + wx.tempTxt + (wx.tips && wx.tips.length ? ' (' + wx.tips.join('·') + ')' : '') + (wx.factor < 1 ? ' · 보행 속도 ' + wx.pct + '% 보정' : '')) : '확인 안 됨'));
+    lines.push('위 수치만 사용해서 지금 출발하기에 어느 후보가 좋은지 1~2문장으로 추천하고 번호(①/②)로 지목하세요. 수치에 없는 사실은 쓰지 마세요. 안전 고지 문장은 붙이지 마세요.');
+    return lines.join('\n').slice(0, 2000);
+  }
+  function gwAiFetchReco(msg, ctx, cb) {
+    var done = false, timer = 0;
+    function finish(r) { if (done) return; done = true; if (timer) { clearTimeout(timer); timer = 0; } cb(r); }
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    if (ctrl) timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, GW_AI_TIMEOUT_MS);
+    var opt = { method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store', body: '' };
+    try { opt.body = JSON.stringify({ message: String(msg).slice(0, 300), context: String(ctx).slice(0, 2000), history: [] }); }
+    catch (e) { finish({ ok: false, code: 'ENCODE' }); return; }
+    if (ctrl) opt.signal = ctrl.signal;
+    try {
+      fetch(LIVE.base + '/api/ai/help', opt).then(function (r) {
+        return r.text().then(function (t) {
+          var j = null; try { j = t ? JSON.parse(t) : null; } catch (e) {}
+          if (r.ok && j && j.ok !== false && typeof j.answer === 'string' && j.answer.trim()) finish({ ok: true, answer: j.answer, model: j.model || '' });
+          else finish({ ok: false, status: r.status, code: (j && j.error) || ('HTTP_' + r.status) });
+        }, function () { finish({ ok: false, status: r.status, code: 'HTTP_' + r.status }); });
+      }, function () { finish({ ok: false, code: 'NETWORK' }); });
+    } catch (e) { finish({ ok: false, code: 'NETWORK' }); }
+  }
+  /* AI가 없거나 실패해도 자연스러운 1~2줄 규칙 추천 */
+  function gwRuleReco(cands) {
+    if (!cands || !cands.length) return '';
+    var wxNote = (GW.weather && GW.weather.ok && GW.wxpace && GW.weather.factor < 1) ? (' ' + GW.weather.label + '이라 속도를 ' + GW.weather.pct + '% 줄여 계산했어요.') : '';
+    if (cands.length === 1) {
+      var c0 = cands[0];
+      return '①번 ' + c0.label + ' · ' + fmtDist(Math.round(c0.distM)) + ', 보행신호 ' + c0.nSig + '곳' + (c0.waitSec != null ? ', 대기 약 ' + Math.round(c0.waitSec) + '초' : '') + '이에요.' + wxNote;
+    }
+    var best = 0;
+    for (var i = 1; i < cands.length; i++) if (cands[i].arriveSec < cands[best].arriveSec) best = i;
+    var b = cands[best];
+    var alt = null, ai = -1;
+    for (var j = 0; j < cands.length; j++) { if (j === best) continue; if (!alt || cands[j].arriveSec < alt.arriveSec) { alt = cands[j]; ai = j; } }
+    var sign = '①②③'.charAt(best) || ((best + 1) + '.');
+    var diffT = Math.max(1, Math.round(alt.arriveSec - b.arriveSec));
+    var txt;
+    if (b.waitSec != null && alt.waitSec != null && b.waitSec < alt.waitSec - 0.5) {
+      var dDiff = Math.round(b.distM - alt.distM);
+      var wDiff = Math.round(alt.waitSec - b.waitSec);
+      txt = sign + '번 ' + b.label + '이 ';
+      txt += dDiff > 0 ? (dDiff + 'm 더 길지만 ') : (dDiff < 0 ? (-dDiff) + 'm 더 짧고 ' : '거의 같은 거리인데 ');
+      txt += '신호 대기 ' + wDiff + '초를 덜 기다려서 약 ' + diffT + '초 빨라요!';
+    } else {
+      var dd = Math.round(alt.distM - b.distM);
+      txt = sign + '번 ' + b.label + '이 ' + (dd > 0 ? dd + 'm 더 짧고 ' : '') + '대기도 적어 약 ' + diffT + '초 빨라요!';
+    }
+    return txt + wxNote;
+  }
+  function gwPaintAiInto(box, holder) {
+    if (!box || !holder) return;
+    clearNode(box);
+    var t = holder._ai || '';
+    if (!t) { box.hidden = true; return; }
+    box.hidden = false;
+    box.className = 'gw-ai' + (holder._aiKind === 'ai' ? ' ai' : '');
+    box.appendChild(ce('span', 'gwai-badge', holder._aiKind === 'ai' ? '✨ AI 추천' : '추천'));
+    box.appendChild(ce('span', 'gwai-t', t));
+    if (holder._aiBusy) box.appendChild(ce('span', 'gwai-wait', 'AI가 더 자세히 비교 중…'));
+  }
+  /* holder = 초안(d) 또는 저장된 길(r). holder._ai / _aiKind / _aiBusy 에 결과를 담는다 */
+  function gwAiRequest(holder, cands, onChange) {
+    if (!holder || !cands || !cands.length) return;
+    var key = gwAiKey(cands);
+    if (holder._aiKey === key && holder._ai) { if (onChange) onChange(); return; }
+    holder._aiKey = key;
+    var cached = GW.aiCache[key];
+    if (cached && Date.now() - cached.at < 5 * 60 * 1000) {
+      holder._ai = cached.text; holder._aiKind = cached.kind; holder._aiBusy = false;
+      if (onChange) onChange();
+      return;
+    }
+    holder._ai = gwRuleReco(cands); holder._aiKind = 'rule'; holder._aiBusy = false;
+    if (onChange) onChange();
+    if (!LIVE.enabled) return;
+    if (gwAiUsage().n >= GW_AI_DAILY_MAX) return;
+    if (GW._aiLastAt && Date.now() - GW._aiLastAt < GW_AI_COOLDOWN_MS) return;
+    GW._aiLastAt = Date.now();
+    gwAiBumpUsage();
+    holder._aiBusy = true;
+    if (onChange) onChange();
+    var ctx = gwAiContext(cands, holder);
+    gwAiFetchReco('지금 출발하기에 어느 보행 경로가 좋을지 1~2문장으로 추천해 주세요. 주어진 수치만 쓰고 번호(①/②)로 지목하세요.', ctx, function (res) {
+      holder._aiBusy = false;
+      if (res && res.ok) {
+        var txt = gwAiCleanReco(res.answer);
+        if (txt) { holder._ai = txt; holder._aiKind = 'ai'; GW.aiCache[key] = { text: txt, kind: 'ai', at: Date.now() }; }
+      }
+      if (onChange) onChange();
+    });
+  }
+
+  /* ─────────── 날씨(Open-Meteo · 무키) + 자동 걸음 속도 보정 ─────────── */
+  var GW_WX_CODES = {
+    0: ['맑음', '☀️'], 1: ['대체로 맑음', '🌤️'], 2: ['구름 조금', '⛅'], 3: ['흐림', '☁️'],
+    45: ['안개', '🌫️'], 48: ['안개', '🌫️'], 51: ['이슬비', '🌦️'], 53: ['이슬비', '🌦️'], 55: ['이슬비', '🌦️'],
+    56: ['어는 이슬비', '🌧️'], 57: ['어는 이슬비', '🌧️'], 61: ['비', '🌧️'], 63: ['비', '🌧️'], 65: ['강한 비', '🌧️'],
+    66: ['어는 비', '🌧️'], 67: ['어는 비', '🌧️'], 71: ['눈', '🌨️'], 73: ['눈', '🌨️'], 75: ['많은 눈', '❄️'], 77: ['눈알갱이', '🌨️'],
+    80: ['소나기', '🌦️'], 81: ['소나기', '🌦️'], 82: ['강한 소나기', '⛈️'], 85: ['소낙눈', '🌨️'], 86: ['많은 소낙눈', '❄️'],
+    95: ['뇌우', '⛈️'], 96: ['우박 뇌우', '⛈️'], 99: ['우박 뇌우', '⛈️']
+  };
+  function gwWxAssess(c) {
+    var code = Math.round(+c.weather_code || 0);
+    var temp = +c.temperature_2m;
+    if (!isFinite(temp)) return null;
+    var windMs = isFinite(+c.wind_speed_10m) ? +c.wind_speed_10m : 0;
+    var snowCm = +c.snowfall || 0;
+    var rainMm = (+c.rain || 0) + (+c.showers || 0) + Math.max(0, +c.precipitation || 0);
+    var info = GW_WX_CODES[code] || ['흐림', '☁️'];
+    var snow = snowCm > 0 || (code >= 71 && code <= 77) || code === 85 || code === 86 || code === 56 || code === 57 || code === 66 || code === 67;
+    var rain = !snow && (rainMm > 0 || (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95);
+    var wind = windMs >= 8;
+    var cold = temp <= -5, hot = temp >= 33;
+    var factor = 1, tips = [];
+    if (snow) { factor *= 0.85; tips.push('미끄럼 주의'); }
+    else if (rain) { factor *= 0.90; tips.push('우산 챙겨요'); }
+    if (wind) { factor *= 0.92; tips.push('강풍 주의'); }
+    if (cold) { factor *= 0.93; tips.push('한파 주의'); }
+    if (hot) { factor *= 0.93; tips.push('더위 주의'); }
+    factor = Math.max(0.6, Math.round(factor * 100) / 100);
+    var tempTxt = Math.round(temp) + '°C';
+    var label = info[0], icon = info[1];
+    var chipTxt = label + ' ' + tempTxt + (tips.length ? ' · ' + tips[0] : '');
+    var chip = icon + ' ' + chipTxt;
+    var tip = snow ? '바닥이 얼어 미끄러울 수 있어요 · 평소보다 천천히, 짧은 걸음으로'
+      : rain ? '비에 젖은 바닥과 횡단보도 흰 줄이 미끄러워요 · 우산 쓰고 천천히'
+        : wind ? '바람이 세요 · 모자·우산이 날릴 수 있어요'
+          : cold ? '한파예요 · 귀와 손을 가리고 천천히 걸어요'
+            : hot ? '더위예요 · 그늘에서 쉬어 가세요'
+              : '걷기 좋은 날씨예요 · 횡단 전 신호를 꼭 눈으로 확인하세요';
+    return {
+      code: code, temp: Math.round(temp), windMs: Math.round(windMs * 10) / 10, snow: snow, rain: rain, wind: wind, cold: cold, hot: hot,
+      label: label, icon: icon, tempTxt: tempTxt, chip: chip, chipIco: icon, chipTxt: chipTxt, tip: tip, tips: tips, factor: factor,
+      pct: Math.round((1 - factor) * 100), severe: factor < 1
+    };
+  }
+  function gwWeatherPoint() {
+    if (lastPos && isNum(lastPos.lat) && isNum(lastPos.lon) && Date.now() - (lastPos.at || 0) < 10 * 60 * 1000) return { lat: lastPos.lat, lon: lastPos.lon };
+    if (map && mapReady) { try { var c = map.getCenter(); return { lat: c.getLat(), lon: c.getLng() }; } catch (e) {} }
+    if (lastPos) return { lat: lastPos.lat, lon: lastPos.lon };
+    return null;
+  }
+  function gwWeatherEnsure(force) {
+    if (GW._wxBusy) return;
+    var pt = gwWeatherPoint(); if (!pt) return;
+    var key = (Math.round(pt.lat * 50) / 50).toFixed(2) + ',' + (Math.round(pt.lon * 50) / 50).toFixed(2);
+    var now = Date.now();
+    if (!force && GW.weather && GW.weather.ok && GW.weather.key === key && now - GW.weather.at < GW_WX_TTL_MS) return;
+    if (!force) {
+      try {
+        var sc = JSON.parse(sessionStorage.getItem(GW_WX_SS) || 'null');
+        if (sc && sc.key === key && sc.at && now - sc.at < GW_WX_TTL_MS && sc.d) { gwSetWeather(key, sc.at, sc.d); return; }
+      } catch (e) {}
+      if (GW._wxFailKey === key && now - (GW._wxFailAt || 0) < 60000) return;
+    }
+    GW._wxBusy = true;
+    var url = GW_WX_API + '?latitude=' + (+pt.lat).toFixed(3) + '&longitude=' + (+pt.lon).toFixed(3)
+      + '&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,wind_speed_10m&wind_speed_unit=ms&timezone=Asia%2FSeoul';
+    var forKey = key;
+    gwFetchJson(url, 6000).then(function (j) {
+      GW._wxBusy = false;
+      var c = j && j.current;
+      var data = c ? gwWxAssess(c) : null;
+      if (!data) throw new Error('bad weather');
+      try { sessionStorage.setItem(GW_WX_SS, JSON.stringify({ key: forKey, at: Date.now(), d: data })); } catch (e) {}
+      gwSetWeather(forKey, Date.now(), data);
+    }).catch(function () { GW._wxBusy = false; GW._wxFailKey = forKey; GW._wxFailAt = Date.now(); });
+  }
+  function gwSetWeather(key, at, data) {
+    if (!data) return;
+    var prevChip = GW.weather && GW.weather.ok ? GW.weather.chip : '';
+    GW.weather = { ok: true, key: key, at: at || Date.now(), code: data.code, temp: data.temp, windMs: data.windMs, snow: data.snow, rain: data.rain, wind: data.wind, cold: data.cold, hot: data.hot, label: data.label, icon: data.icon, tempTxt: data.tempTxt, chip: data.chip, chipIco: data.chipIco || data.icon, chipTxt: data.chipTxt || data.chip, tip: data.tip, tips: data.tips || [], factor: data.factor, pct: data.pct, severe: data.severe };
+    if (prevChip !== GW.weather.chip) gwOnWeatherChange();
+    else gwPaintFieldBox();
+  }
+  function gwWxFactor() { if (!GW.wxpace) return 1; var w = GW.weather; return (w && w.ok && w.factor) ? w.factor : 1; }
+  function gwEffPace() { return Math.max(0.4, GW.pace * gwWxFactor()); }
+  function gwWxPaceText() {
+    var base = gwPaceLabel(GW.pace).label + ' ' + GW.pace.toFixed(1);
+    var w = GW.weather;
+    if (!w || !w.ok) return '날씨를 불러오면 자동으로 보정해요';
+    if (!w.severe) return (!GW.wxpace ? '날씨 자동 보정 꺼짐 · ' : (w.chip + ' · 보정 없음 · ')) + base + ' m/s';
+    var eff = gwEffPace().toFixed(2);
+    if (!GW.wxpace) { var would = Math.max(0.4, GW.pace * (w.factor || 1)).toFixed(2); return '날씨 보정 꺼짐 · ' + base + ' m/s (지금 날씨면 ' + would + ')'; }
+    return base + ' → 날씨 보정 ' + eff + ' m/s (-' + w.pct + '%) · ' + w.label + ' ' + w.tempTxt;
+  }
+  function gwOnWeatherChange() {
+    if (sheetMode === 'trips') { if (GW.view === 'detail') gwUpdateDetailLive(Date.now(), true); else gwUpdateListSummaries(Date.now(), true); }
+    var sub = $('gwWxPaceSub'); if (sub) { sub._t = gwWxPaceText(); sub.textContent = sub._t; }
+    gwPaintFieldBox();
+    gwQuickSync(true);
+  }
+  function gwToggleWxpace() {
+    GW.wxpace = !GW.wxpace; gwSavePref('wxpace', GW.wxpace);
+    var sw = $('gwWxPaceSwitch'); if (sw) { sw.classList.toggle('on', GW.wxpace); sw.setAttribute('aria-checked', GW.wxpace ? 'true' : 'false'); }
+    var sub = $('gwWxPaceSub'); if (sub) { sub._t = gwWxPaceText(); sub.textContent = sub._t; }
+    toast(GW.wxpace ? '날씨 자동 보정을 켰어요' : '날씨 자동 보정을 껐어요');
+    if (sheetMode === 'trips' && GW.view === 'detail') gwUpdateDetailLive(Date.now(), true);
+    else gwUpdateListSummaries(Date.now(), true);
+    gwQuickSync(true);
+  }
+
+  /* ─────────── 현장 알림(최근 72시간 주민 제보 중 공사·결빙·고장 키워드) ─────────── */
+  var GW_FIELD_KW = /(공사|보수|파손|고장|꺼짐|꺼져|점멸|깜빡|결빙|빙판|얼음|얼었|미끄럼|침수|물 ?고임|통제|차단|막혀|막힘|작동 ?안|불 ?안|제설|성에|신호등 ?없)/;
+  function gwAgoTxt(at) {
+    var d = Math.max(0, Date.now() - (at || 0));
+    if (d < 60000) return '방금 전';
+    if (d < 3600000) return Math.round(d / 60000) + '분 전';
+    if (d < 86400000) return Math.round(d / 3600000) + '시간 전';
+    return Math.round(d / 86400000) + '일 전';
+  }
+  function gwLoadFieldReports(r) {
+    if (!r || !r.signals || !r.signals.length) { GW.reports = { key: gwRouteKey(r), items: [], state: 'none' }; gwPaintFieldBox(); return; }
+    var key = gwRouteKey(r);
+    var ids = r.signals.map(function (s) { return s.id; }).slice(0, 12);
+    var since = Date.now() - 72 * 3600 * 1000;
+    var items = [], seen = {};
+    ids.forEach(function (id) {
+      readComments(id).forEach(function (c) {
+        if (!c || (c.at || 0) < since) return;
+        if (c.moderation_status && c.moderation_status !== 'visible') return;
+        var m = String(c.text || '').match(GW_FIELD_KW); if (!m) return;
+        var k = (c.comment_id != null ? 'c' + c.comment_id : 'l' + id + (c.at || 0));
+        if (seen[k]) return; seen[k] = 1;
+        items.push({ cid: c.comment_id != null ? c.comment_id : ('l' + id + (c.at || 0)), sigId: id, nick: String(c.nick || '이웃').slice(0, 12), text: String(c.text || '').slice(0, 80), at: c.at || 0, kw: m[0], source: 'cache' });
+      });
+    });
+    items.sort(function (a, b) { return b.at - a.at; });
+    GW.reports = { key: key, items: items.slice(0, 2), state: 'local' };
+    gwPaintFieldBox();
+    if (!sb) return;
+    try {
+      Promise.resolve(sb.from('signal_comments').select('comment_id,signal_id,author_nick,body,created_at')
+        .in('signal_id', ids).eq('moderation_status', 'visible')
+        .gte('created_at', new Date(since).toISOString())
+        .order('created_at', { ascending: false }).limit(40)).then(function (res) {
+        if (!res || res.error || !Array.isArray(res.data)) return;
+        var out = [], seen2 = {};
+        res.data.forEach(function (row) {
+          var body = String(row.body || '');
+          var m = body.match(GW_FIELD_KW); if (!m) return;
+          var at = Date.parse(row.created_at) || 0;
+          if (at < since) return;
+          var k = 'c' + row.comment_id; if (seen2[k]) return; seen2[k] = 1;
+          out.push({ cid: row.comment_id, sigId: row.signal_id, nick: String(row.author_nick || '이웃').slice(0, 12), text: body.slice(0, 80), at: at, kw: m[0], source: 'cloud' });
+        });
+        /* 서버 결과 + 이 기기 캐시에만 있던 제보를 합친다(중복 제거) */
+        var have = {}; out.forEach(function (x) { have[x.cid] = 1; });
+        items.forEach(function (x) { if (!have[x.cid]) { out.push(x); have[x.cid] = 1; } });
+        out.sort(function (a, b) { return b.at - a.at; });
+        if (GW.reports && GW.reports.key === key) { GW.reports = { key: key, items: out.slice(0, 2), state: 'cloud' }; gwPaintFieldBox(); }
+      }, function () {});
+    } catch (e) {}
+  }
+  function gwPaintFieldBox() {
+    var box = $('gwFieldBox'); if (!box) return;
+    var r = gwActiveRoute(); if (!r) { box.hidden = true; return; }
+    box.hidden = false; clearNode(box);
+    var rep = (GW.reports && GW.reports.key === gwRouteKey(r)) ? GW.reports : null;
+    if (rep && rep.items && rep.items.length) {
+      rep.items.forEach(function (it) {
+        var row = ce('div', 'gwf-rep');
+        row.appendChild(ce('span', 'gwf-ico', '📣'));
+        var tx = ce('span', 'gwf-tx');
+        var sig = null; r.signals.forEach(function (s) { if (s.id === it.sigId) sig = s; });
+        tx.appendChild(ce('b', '', (sig ? (sig.title || '횡단보도') : '주변') + ' · ' + it.kw));
+        tx.appendChild(ce('span', '', '“' + it.text + '” · ' + it.nick + ' · ' + gwAgoTxt(it.at)));
+        row.appendChild(tx); box.appendChild(row);
+      });
+    }
+    var w = GW.weather;
+    if (w && w.ok) {
+      var tip = ce('div', 'gwf-tip' + (w.severe ? ' warn' : ''));
+      tip.appendChild(ce('span', 'gwf-ico', w.icon));
+      tip.appendChild(ce('span', 'gwf-tx', w.tip));
+      box.appendChild(tip);
+    } else {
+      box.appendChild(ce('p', 'gwf-none', '날씨를 불러오면 주의 팁을 알려드려요.'));
+    }
+    if (!(rep && rep.items && rep.items.length)) box.appendChild(ce('p', 'gwf-none', '이 길 주변 최근 72시간 현장 제보(공사·결빙·고장 등)는 없어요 · 지어낸 사고 정보는 알려드리지 않아요.'));
+  }
+
+  /* ─────────── 음성·진동 코칭 ─────────── */
+  function gwVoiceSupported() { return (typeof window !== 'undefined') && ('speechSynthesis' in window) && (typeof window.SpeechSynthesisUtterance === 'function'); }
+  function gwVoicePick() {
+    try {
+      var vs = window.speechSynthesis.getVoices() || [];
+      for (var i = 0; i < vs.length; i++) if (/^ko([-_]|$)/i.test(String(vs[i].lang || ''))) return vs[i];
+    } catch (e) {}
+    return null;
+  }
+  function gwVoiceSay(text, force) {
+    if (!GW.voice || !text) return false;
+    if (!gwVoiceSupported()) return false;
+    try {
+      if (!force && Date.now() - (GW._voiceAt || 0) < 800) return false;   // 겹침 방지(짧게)
+      var u = new window.SpeechSynthesisUtterance(String(text));
+      u.lang = 'ko-KR'; u.rate = 1.06; u.pitch = 1; u.volume = 1;
+      var v = gwVoicePick(); if (v) { try { u.voice = v; } catch (e) {} }
+      var ss = window.speechSynthesis;
+      if (ss.speaking || ss.pending) { try { ss.cancel(); } catch (e) {} }
+      ss.speak(u);
+      GW._voiceAt = Date.now();
+      GW.voiceLog.push({ text: String(text), at: Date.now() });
+      if (GW.voiceLog.length > 30) GW.voiceLog.shift();
+      return true;
+    } catch (e) { return false; }
+  }
+  function gwVib(pattern) {
+    if (!GW.vib) return false;
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return false;
+    try {
+      navigator.vibrate(pattern);
+      GW.vibLog.push({ p: pattern.slice(), at: Date.now() });
+      if (GW.vibLog.length > 30) GW.vibLog.shift();
+      return true;
+    } catch (e) { return false; }
+  }
+  function gwUpdateNavToggles() {
+    var v = $('nhVoice'), b = $('nhVib');
+    if (v) { v.classList.toggle('on', !!GW.voice); v.setAttribute('aria-pressed', GW.voice ? 'true' : 'false'); }
+    if (b) { b.classList.toggle('on', !!GW.vib); b.setAttribute('aria-pressed', GW.vib ? 'true' : 'false'); }
+  }
+  function gwToggleVoice() {
+    GW.voice = !GW.voice; gwSavePref('voice', GW.voice); gwUpdateNavToggles();
+    toast(GW.voice ? (gwVoiceSupported() ? '음성 안내를 켰어요' : '이 브라우저는 음성 안내를 지원하지 않아요') : '음성 안내를 껐어요');
+    if (GW.voice) gwVoiceSay('음성 안내를 켰어요', true);
+  }
+  function gwToggleVib() {
+    GW.vib = !GW.vib; gwSavePref('vib', GW.vib); gwUpdateNavToggles();
+    var sup = typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+    toast(GW.vib ? (sup ? '진동 안내를 켰어요' : '이 기기는 진동을 지원하지 않아요') : '진동 안내를 껐어요');
+    if (GW.vib) gwVib(GW_VIB_PASS);
+  }
+
+  /* ─────────── 1초 '지금 나가도 될까?' 출발 카드 · 지도 위 날씨 칩 ─────────── */
+  function gwQuickRoute() {
+    if (!GW.routes.length) return null;
+    var r = null, id = GW.lastRouteId;
+    if (id) GW.routes.forEach(function (x) { if (x.id === id) r = x; });
+    return r || GW.routes[0];
+  }
+  function gwMarkLastRoute(id) { if (!id) return; if (GW.lastRouteId === id) return; GW.lastRouteId = id; gwSavePref('last', id); }
+  function gwQuickCompute(now) {
+    var r = gwQuickRoute(); if (!r) return null;
+    var timing = gwTiming(r);
+    if (!timing.allResolved) {
+      if (!r._ensuring) { r._ensuring = true; (function (rr) { gwEnsureSignals(rr.signals).then(function () { rr._ensuring = false; }); })(r); }
+      return { r: r, ready: false };
+    }
+    var n = timing.items.length;
+    if (!n) return { r: r, ready: true, noSig: true };
+    var opt = gwOptimize(timing, now || Date.now());
+    return { r: r, ready: true, timing: timing, opt: opt };
+  }
+  function gwQuickParts(q) {
+    if (!q) return { main: '', wx: '' };
+    var nm = String(q.r.name || '내 길').replace(/\s+/g, ' ').slice(0, 12);
+    var main;
+    if (q.noSig) main = nm + ' · 보행신호 없음';
+    else if (q.opt && q.opt.best.d > 0) main = nm + ' · ' + q.opt.best.d + '초 뒤 첫 초록불';
+    else main = nm + ' · 지금 출발 첫 초록불';
+    var w = GW.weather, wx = '';
+    if (w && w.ok) wx = w.icon + ' ' + w.tempTxt + ((GW.wxpace && w.factor < 1) ? ' · 속도-' + w.pct + '%' : '');
+    return { main: main, wx: wx };
+  }
+  function gwQuickSync(force) {
+    var wrap = $('gwTop'); if (!wrap) return;
+    var allowed = sheetOpen && sheetMode === 'home' && !GW.nav && !GW.pick && !assistOpen && sheetSnap !== 'full'
+      && $('gwModal').hidden && $('loginModal').hidden && $('profileModal').hidden && $('noticeModal').hidden;
+    var w = GW.weather;
+    var chip = $('gwWxChip');
+    var wxOk = !!(w && w.ok);
+    var chipOn = wxOk && allowed;
+    if (chip) {
+      if (wxOk) {
+        var ct = w.chip;
+        if (chip._t !== ct) {
+          chip._t = ct;
+          var ic = $('gwWxIco'), tx = $('gwWxTxt');
+          if (ic) ic.textContent = w.chipIco || w.icon || '';
+          if (tx) tx.textContent = w.chipTxt || ct;
+          chip.setAttribute('aria-label', '현재 지역 날씨 · ' + (w.chipTxt || ct));
+        }
+        chip.hidden = !allowed;
+        chip.classList.toggle('warn', !!w.severe);
+      } else chip.hidden = true;
+    }
+    var q = gwQuickCompute();
+    var card = $('gwQuickCard'), mini = $('gwQuickExpand');
+    var hasQ = !!(q && (q.ready || q.r));
+    if (card && mini) {
+      var folded = !!GW.quickFold;
+      card.hidden = !(allowed && hasQ && !folded);
+      mini.hidden = !(allowed && hasQ && folded);
+      if (q && q.ready) {
+        var qp = gwQuickParts(q);
+        var tnode = $('gwQuickTxt');
+        if (tnode && tnode._t !== qp.main) { tnode._t = qp.main; tnode.textContent = qp.main; }
+        var wnode = $('gwQuickWx');
+        if (wnode) {
+          wnode.hidden = !qp.wx;
+          if (wnode._t !== qp.wx) { wnode._t = qp.wx; wnode.textContent = qp.wx; }
+          wnode.classList.toggle('corr', !!(GW.weather && GW.weather.ok && GW.wxpace && GW.weather.factor < 1));
+        }
+        var mt = $('gwQuickMiniTxt');
+        var mtxt = (q.noSig ? '출발 카드' : (q.opt && q.opt.best.d > 0 ? q.opt.best.d + '초 뒤 출발' : '지금 출발'));
+        if (mt && mt._t !== mtxt) { mt._t = mtxt; mt.textContent = mtxt; }
+      }
+    }
+    var show = allowed && (wxOk || hasQ);
+    if (wrap.hidden !== !show) wrap.hidden = !show;
+    document.body.classList.toggle('gw-top-on', show && allowed);
+    document.body.classList.toggle('gw-qc-on', allowed && hasQ);
+  }
+  function gwQuickStart() {
+    var q = gwQuickCompute();
+    if (!q || !q.r) return;
+    var r = q.r;
+    gwEnsureSignals(r.signals).then(function () { gwStartGuidance(r, false); });
+  }
+  function gwQuickFoldToggle(fold) {
+    GW.quickFold = !!fold; gwSavePref('quick', GW.quickFold);
+    gwQuickSync(true);
+  }
+
+  /* ─────────── 후보 선택 · 저장된 길의 실제 도로 경로 보강 · 후보 전환 ─────────── */
+  function gwApplyDraftPick(d, idx) {
+    var c = d && d._routes && d._routes[idx]; if (!c) return false;
+    d._pick = idx;
+    d.signals = (c.sigs || []).map(gwSigCopy);
+    d.path = c.path;
+    d.road = { src: 'osm-foot', distM: c.distM, durSec: c.durSec || 0, at: Date.now() };
+    d.alts = d._routes.map(function (x) { return { label: x.label || '', distM: x.distM, durSec: x.durSec || 0, path: x.path, signals: (x.sigs || []).map(gwSigCopy) }; });
+    d.altIdx = idx;
+    return true;
+  }
+  function gwAttachCands(d, rts, replace) {
+    var now = Date.now();
+    var cands = gwBuildCands(d.origin, d.dest, rts, now);
+    d._routes = cands; d._routeState = 'ok'; d._sugging = false; d._fallback = false; d._cands = null;
+    if (replace || !(d.signals && d.signals.length)) {
+      gwApplyDraftPick(d, gwBestCandIdx(cands));
+    } else {
+      d._pick = -1;
+      if (!d.alts || d.alts.length < 2) {
+        d.alts = cands.map(function (x) { return { label: x.label || '', distM: x.distM, durSec: x.durSec || 0, path: x.path, signals: (x.sigs || []).map(gwSigCopy) }; });
+        d.altIdx = gwBestCandIdx(cands);
+      }
+    }
+    gwPaintBuilder();
+    gwAiRequest(d, cands, function () { gwRefreshAiBox(d); });
+  }
+  function gwBuilderFallback(d, key, seq, replace) {
+    d._routeState = 'fail'; d._routes = null; gwPaintBuilder();
+    gwCorridorSearch(d.origin, d.dest).then(function (cands) {
+      if (GW.draft !== d || d._sugKey !== key || d._sugSeq !== seq) return;
+      d._sugging = false; d._routeState = 'fail'; d._routes = null; d._cands = cands; d._fallback = true; d._pick = -1;
+      if (replace && !d.path) d.signals = cands.map(gwSigCopy);
+      gwPaintBuilder();
+    }, function () {
+      if (GW.draft !== d || d._sugKey !== key || d._sugSeq !== seq) return;
+      d._sugging = false; d._routeState = 'fail'; d._routes = null; gwPaintBuilder();
+    });
+  }
+  /* 초안(d)의 후보 카드 영역 */
+  function gwBuildDraftCands(d) {
+    var sec = ce('div', 'gwb-sec gwb-route-sec');
+    var head = ce('div', 'gwb-sec-head');
+    head.appendChild(ce('b', '', '실제 보행 도로 경로'));
+    var stTxt = d._routeState === 'ok' ? ('후보 ' + d._routes.length + '개') : (d._routeState === 'loading' ? '도로 찾는 중…' : '직선 추정');
+    head.appendChild(ce('span', '', stTxt));
+    sec.appendChild(head);
+    if (d._routeState === 'loading' || (!d._routeState && d._sugging)) {
+      sec.appendChild(ce('p', 'gw-card-empty', 'OpenStreetMap 보행 도로로 실제 걸을 수 있는 길을 찾고 있어요…'));
+      return sec;
+    }
+    if (d._routeState === 'ok' && d._routes && d._routes.length) {
+      var list = ce('div', 'gw-cands');
+      d._routes.forEach(function (c, i) {
+        var on = d._pick === i;
+        var b = gwBtn('gw-cand' + (on ? ' on' : ''), '', function () {
+          gwApplyDraftPick(d, i); gwPaintBuilder();
+          gwAiRequest(d, d._routes, function () { gwRefreshAiBox(d); });
+        }, { 'data-cand': String(i), 'aria-pressed': on ? 'true' : 'false' });
+        var top = ce('div', 'gwc-top');
+        top.appendChild(ce('b', 'gwc-no', '①②③'.charAt(i) || ((i + 1) + '.')));
+        top.appendChild(ce('span', 'gwc-lab', c.label));
+        if (on) top.appendChild(ce('span', 'gwc-pick', '선택됨'));
+        b.appendChild(top);
+        b.appendChild(ce('div', 'gwc-meta', fmtDist(c.distM) + ' · 약 ' + Math.max(1, Math.round(c.walkSec / 60)) + '분 · 신호 ' + c.nSig + '곳'));
+        b.appendChild(ce('div', 'gwc-wait', c.waitTxt || ''));
+        list.appendChild(b);
+      });
+      sec.appendChild(list);
+      var ai = ce('div', 'gw-ai'); ai.id = 'gwCandAi'; sec.appendChild(ai);
+      gwPaintAiInto(ai, d);
+      sec.appendChild(ce('p', 'gw-form-note', 'OpenStreetMap 보행 도로 기준 · 길 위 30m 안의 보행신호만 담았어요'));
+      return sec;
+    }
+    if (d._routeState === 'fail') {
+      var fb = ce('div', 'gw-fb');
+      fb.appendChild(ce('span', 'gw-fb-badge', '직선 추정(도로 연결 대기)'));
+      fb.appendChild(ce('span', 'gw-fb-t', '도로 경로를 불러오지 못해 직선거리로 추정했어요 · 아래 ‘주변 신호 다시 찾기’로 다시 시도할 수 있어요'));
+      sec.appendChild(fb);
+    }
+    return sec;
+  }
+  function gwRefreshAiBox(d) {
+    if (!d || GW.draft !== d) return;
+    var box = $('gwCandAi');
+    if (box) gwPaintAiInto(box, d);
+  }
+  /* 후보 진로를 골랐을 때: 상세·지도·안내 모두 새 경로로 다시 그린다 */
+  function gwPickAlt(r, idx) {
+    if (!r || !r.alts || !r.alts[idx]) return;
+    var a = r.alts[idx];
+    r.path = gwReadPath(a.path) || r.path;
+    r.signals = (a.signals || []).map(gwSigCopy);
+    r.altIdx = idx;
+    r.road = { src: 'osm-foot', distM: a.distM || 0, durSec: a.durSec || 0, at: Date.now() };
+    r.updatedAt = Date.now();
+    if (!r.preview) gwSaveRoutes();
+    var navigating = !!(GW.nav && GW.nav.key === gwRouteKey(r));
+    if (sheetMode === 'trips' && GW.view === 'detail') { gwRenderTrips(); gwUpdateDetailLive(Date.now(), true); gwFitRoute(r); }
+    gwEnsureSignals(r.signals).then(function () { if (gwActiveRoute() === r) gwUpdateDetailLive(Date.now(), true); });
+    gwLoadFieldReports(r);
+    if (navigating) { gwStartGuidance(r, false); return; }
+    toast('『' + (a.label || ('후보 ' + (idx + 1))) + '』 경로로 바꿨어요');
+  }
+  /* 저장된 길(또는 미리보기)에 실제 도로 경로가 없으면 받아서 보강한다 */
+  function gwEnsureRoutePath(r) {
+    if (!r || r._routing || (r.path && r.path.length >= 2) || r.roadFail) return;
+    if (!gwValidLL(r.origin) || !gwValidLL(r.dest)) return;
+    if (haversine(r.origin.lat, r.origin.lon, r.dest.lat, r.dest.lon) < 30) return;
+    r._routing = true;
+    gwOsrmFoot(r.origin, r.dest).then(function (res) {
+      r._routing = false;
+      if (!res.ok || !res.routes.length) {
+        r.roadFail = true;
+        if (gwActiveRoute() === r) gwUpdateDetailLive(Date.now(), true);
+        return;
+      }
+      Promise.all(res.routes.map(function (rt) {
+        return gwPathSignals(rt.path).then(function (sigs) { rt.sigs = sigs; return rt; }, function () { rt.sigs = []; return rt; });
+      })).then(function (rts) {
+        if (gwActiveRoute() !== r && !(GW.nav && GW.nav.route === r)) return;
+        var cands = gwBuildCands(r.origin, r.dest, rts, Date.now());
+        var best = gwBestCandIdx(cands);
+        var keep = (r.alts && r.alts.length > 1) ? Math.max(0, Math.min(r.alts.length - 1, r.altIdx || 0)) : best;
+        r.alts = cands.map(function (c) { return { label: c.label || '', distM: c.distM, durSec: c.durSec || 0, path: c.path, signals: (c.sigs || []).map(gwSigCopy) }; });
+        r.altIdx = keep;
+        r.path = cands[keep].path;
+        r.road = { src: 'osm-foot', distM: cands[keep].distM, durSec: cands[keep].durSec || 0, at: Date.now() };
+        if (cands[keep].sigs && cands[keep].sigs.length) r.signals = cands[keep].sigs.map(gwSigCopy);
+        r.roadFail = false;
+        if (!r.preview) { r.updatedAt = Date.now(); gwSaveRoutes(); } else { r.updatedAt = Date.now(); }
+        gwEnsureSignals(r.signals).then(function () {
+          if (gwActiveRoute() === r) { gwRenderTrips(); gwUpdateDetailLive(Date.now(), true); gwFitRoute(r); gwLoadFieldReports(r); }
+          if (GW.nav && GW.nav.route === r) { try { gwDrawRoute(r); } catch (e) {} }
+        });
+        gwQuickSync(true);
+      });
+    }, function () { r._routing = false; r.roadFail = true; });
+  }
+  function gwBuildAltCard(r) {
+    var cands = gwAltCands(r);
+    var card = ce('section', 'gw-card gw-alt-card');
+    var head = ce('div', 'gw-card-head');
+    head.appendChild(ce('b', '', '길 후보'));
+    head.appendChild(ce('span', 'gw-card-sub', '실제 보행 도로 기준 · 누르면 그 길로 바뀌어요'));
+    card.appendChild(head);
+    var list = ce('div', 'gw-alts');
+    cands.forEach(function (c, i) {
+      var on = (r.altIdx === i);
+      var b = gwBtn('gw-alt-row' + (on ? ' on' : ''), '', function () { gwPickAlt(r, i); }, { 'data-alt': String(i), 'aria-pressed': on ? 'true' : 'false' });
+      var top = ce('div', 'gwa-top');
+      top.appendChild(ce('b', 'gwa-no', '①②③'.charAt(i) || ((i + 1) + '.')));
+      top.appendChild(ce('span', 'gwa-lab', c.label));
+      if (on) top.appendChild(ce('span', 'gwa-on', '지금 길'));
+      b.appendChild(top);
+      b.appendChild(ce('div', 'gwa-meta', fmtDist(c.distM) + ' · 약 ' + Math.max(1, Math.round(c.walkSec / 60)) + '분 · 신호 ' + c.nSig + '곳'));
+      b.appendChild(ce('div', 'gwa-wait', c.waitTxt));
+      list.appendChild(b);
+    });
+    card.appendChild(list);
+    var ai = ce('div', 'gw-ai'); ai.id = 'gwAltAi'; card.appendChild(ai);
+    gwPaintAiInto(ai, r);
+    gwAiRequest(r, cands, function () {
+      var box = $('gwAltAi');
+      if (box && gwActiveRoute() === r) gwPaintAiInto(box, r);
+    });
+    return card;
+  }
+  function gwBuildFieldCard() {
+    var card = ce('section', 'gw-card gw-field-card');
+    var head = ce('div', 'gw-card-head');
+    head.appendChild(ce('b', '', '보행 주의 · 현장 알림'));
+    head.appendChild(ce('span', 'gw-card-sub', '실제 제보 · 최근 72시간'));
+    card.appendChild(head);
+    var box = ce('div', 'gwf'); box.id = 'gwFieldBox';
+    card.appendChild(box);
+    return card;
+  }
+  function gwRouteBadgeText(r) {
+    if (!r) return '';
+    if (r.path && r.path.length >= 2) return '🛣 실제 도로';
+    if (r._routing) return '도로 찾는 중…';
+    if (r.roadFail) return '도로 연결 실패 · 직선 추정';
+    return '직선 추정(도로 연결 대기)';
+  }
+  function gwRouteLatLngs(route) {
+    if (route.path && route.path.length >= 2) {
+      var out = [];
+      for (var i = 0; i < route.path.length; i++) out.push(new kakao.maps.LatLng(route.path[i][0], route.path[i][1]));
+      return out;
+    }
+    var path = [new kakao.maps.LatLng(route.origin.lat, route.origin.lon)];
+    route.signals.forEach(function (s) { path.push(new kakao.maps.LatLng(s.lat, s.lon)); });
+    path.push(new kakao.maps.LatLng(route.dest.lat, route.dest.lon));
+    return path;
+  }
+
   /* ─────────── 내 길 탭 열기 · 렌더 ─────────── */
   function gwOpenTripsSheet() {
     if (!sheetEl) return;
@@ -7846,12 +8817,32 @@
     else { GW.view = 'list'; gwBuildList(body); }
     updateScrollFade();
   }
+  function gwBuildWxRow() {
+    var w = GW.weather;
+    var row = ce('div', 'gw-wx-row' + (w && w.ok && w.severe ? ' warn' : ''));
+    row.id = 'gwWxRow';
+    if (w && w.ok) {
+      row.appendChild(ce('span', 'gwwr-ico', w.icon));
+      var tx = ce('span', 'gwwr-t');
+      tx.appendChild(ce('b', '', w.chipTxt));
+      tx.appendChild(ce('span', '', (GW.wxpace && w.factor < 1) ? ('걸음 속도 -' + w.pct + '% 자동 보정 · ' + w.tip) : w.tip));
+      row.appendChild(tx);
+    } else {
+      row.appendChild(ce('span', 'gwwr-ico', '🌤️'));
+      var tx2 = ce('span', 'gwwr-t');
+      tx2.appendChild(ce('b', '', '현재 지역 날씨'));
+      tx2.appendChild(ce('span', '', '날씨를 불러오면 걸음 속도를 자동으로 맞춰 드려요'));
+      row.appendChild(tx2);
+    }
+    return row;
+  }
   function gwBuildList(body) {
     if (!GW.places.length && !GW.routes.length) { body.appendChild(gwBuildEmpty()); return; }
+    body.appendChild(gwBuildWxRow());
     body.appendChild(gwBuildPaceCard());
     body.appendChild(gwBuildPlacesCard());
     body.appendChild(gwBuildRoutesCard());
-    body.appendChild(ce('p', 'gw-foot', '신호 예측은 공공데이터 주기·주민 실측·실시간 값을 바탕으로 한 예상이에요 · 실제 횡단 전 신호등을 꼭 눈으로 확인하세요.'));
+    body.appendChild(ce('p', 'gw-foot', '신호 예측은 공공데이터 주기·주민 실측·실시간 값을 바탕으로 한 예상이에요 · 실제 횡단 전 신호등을 꼭 눈으로 확인하세요. 도로 경로는 OpenStreetMap, 날씨는 Open-Meteo(둘 다 무료·회원가입 없음)에서 계산해요.'));
     gwUpdateListSummaries(Date.now(), true);
   }
   function gwBuildEmpty() {
@@ -7883,6 +8874,7 @@
       seg.appendChild(b);
     });
     card.appendChild(seg);
+    card.appendChild(gwSwitchRow('gwWxPaceSwitch', GW.wxpace, '날씨 자동 보정', gwWxPaceText(), gwToggleWxpace, 'gwWxPaceSub'));
     return card;
   }
   function gwSetPace(v) {
@@ -7893,8 +8885,10 @@
       btns[i].classList.toggle('on', on);
       btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
     }
+    var sub = $('gwWxPaceSub'); if (sub) { sub._t = gwWxPaceText(); sub.textContent = sub._t; }
     if (sheetMode === 'trips' && GW.view === 'detail') gwUpdateDetailLive(Date.now(), true);
     else gwUpdateListSummaries(Date.now(), true);
+    gwQuickSync(true);
   }
   function gwBuildPlacesCard() {
     var card = ce('section', 'gw-card');
@@ -7923,7 +8917,7 @@
       list.appendChild(item);
     });
     card.appendChild(list);
-    card.appendChild(ce('p', 'gw-priv-note', '🔒 이 목록은 이 기기(브라우저)에만 저장돼요 · 어디에도 전송되지 않아요'));
+    card.appendChild(ce('p', 'gw-priv-note', '🔒 이 목록은 이 기기(브라우저)에만 저장돼요 · 길을 찾을 때만 출발·도착 좌표를 OpenStreetMap 보행 경로 서버로 보내요(저장 안 함)'));
     return card;
   }
   function gwBuildRoutesCard() {
@@ -8115,7 +9109,7 @@
   function gwOpenBuilder(arg, keepDraft) {
     var draft;
     if (arg && keepDraft) draft = arg;
-    else if (arg && arg.id) draft = { id: arg.id, name: arg.name, origin: { label: arg.origin.label, lat: arg.origin.lat, lon: arg.origin.lon }, dest: { label: arg.dest.label, lat: arg.dest.lat, lon: arg.dest.lon }, signals: arg.signals.map(function (s) { return { id: s.id, title: s.title, road: s.road || '', lat: s.lat, lon: s.lon, region: s.region || '' }; }), nameTouched: true };
+    else if (arg && arg.id) draft = { id: arg.id, name: arg.name, origin: { label: arg.origin.label, lat: arg.origin.lat, lon: arg.origin.lon }, dest: { label: arg.dest.label, lat: arg.dest.lat, lon: arg.dest.lon }, signals: arg.signals.map(function (s) { return { id: s.id, title: s.title, road: s.road || '', lat: s.lat, lon: s.lon, region: s.region || '' }; }), nameTouched: true, path: arg.path || null, road: arg.road || null, alts: arg.alts || null, altIdx: arg.altIdx || 0 };
     else if (arg) draft = arg;
     else draft = { id: null, name: '', origin: null, dest: null, signals: [], nameTouched: false };
     GW.draft = draft;
@@ -8129,27 +9123,42 @@
     if (!d.nameTouched) d.name = '';
     if (gwValidLL(d.origin) && gwValidLL(d.dest) && haversine(d.origin.lat, d.origin.lon, d.dest.lat, d.dest.lon) >= 30) {
       if (!d.id) d.signals = [];
+      d.path = null; d.road = null; d.alts = null; d.altIdx = 0; d._routes = null; d._routeState = ''; d._pick = 0;
+      d._ai = null; d._aiKey = ''; d._aiKind = ''; d._aiBusy = false;
       d._sugKey = '';
       gwBuilderSuggest(!d.id);
-    } else { d._sugKey = ''; d._cands = null; d._sugging = false; gwPaintBuilder(); }
+    } else {
+      d._sugKey = ''; d._cands = null; d._sugging = false; d._routes = null; d._routeState = ''; d.path = null; d.road = null; d.alts = null;
+      gwPaintBuilder();
+    }
   }
   function gwBuilderSuggest(replace) {
     var d = GW.draft; if (!d || !gwValidLL(d.origin) || !gwValidLL(d.dest)) return;
     var key = gwDraftKey(d);
     if (d._sugKey === key && !replace) return;
     d._sugKey = key; d._cands = null; d._sugging = true; d._sigReady = false;
+    d._routes = null; d._routeState = 'loading'; d._ai = null; d._aiKey = ''; d._aiKind = ''; d._aiBusy = false;
+    var seq = (d._sugSeq = (d._sugSeq || 0) + 1);
     gwPaintBuilder();
-    gwCorridorSearch(d.origin, d.dest).then(function (cands) {
-      if (GW.draft !== d || d._sugKey !== key) return;
-      d._sugging = false; d._cands = cands;
-      if (replace) d.signals = cands.map(function (c) { return { id: c.id, title: c.title, road: c.road || '', lat: c.lat, lon: c.lon, region: c.region || '' }; });
-      gwPaintBuilder();
+    gwOsrmFoot(d.origin, d.dest).then(function (res) {
+      if (GW.draft !== d || d._sugKey !== key || d._sugSeq !== seq) return;
+      if (!res.ok || !res.routes.length) { gwBuilderFallback(d, key, seq, replace); return; }
+      Promise.all(res.routes.map(function (rt) {
+        return gwPathSignals(rt.path).then(function (sigs) { rt.sigs = sigs; return rt; }, function () { rt.sigs = []; return rt; });
+      })).then(function (rts) {
+        if (GW.draft !== d || d._sugKey !== key || d._sugSeq !== seq) return;
+        gwAttachCands(d, rts, replace);
+      }, function () {
+        if (GW.draft === d && d._sugKey === key) gwBuilderFallback(d, key, seq, replace);
+      });
     });
   }
+  function gwDraftEdited(d) { if (!d) return; d._pick = -1; d.alts = null; d.altIdx = 0; }
   function gwDraftMove(i, dir) {
     var d = GW.draft; if (!d) return;
     var j = i + dir; if (j < 0 || j >= d.signals.length) return;
     var t = d.signals[i]; d.signals[i] = d.signals[j]; d.signals[j] = t;
+    gwDraftEdited(d);
     gwPaintBuilder();
   }
   function gwBuilderEndpoint(key, lab) {
@@ -8190,28 +9199,33 @@
     body.appendChild(gwBuilderEndpoint('origin', '출발'));
     body.appendChild(gwBuilderEndpoint('dest', '도착'));
 
+    if (gwValidLL(d.origin) && gwValidLL(d.dest) && haversine(d.origin.lat, d.origin.lon, d.dest.lat, d.dest.lon) >= 30) {
+      body.appendChild(gwBuildDraftCands(d));
+    }
+
     var sec = ce('div', 'gwb-sec');
     var selHead = ce('div', 'gwb-sec-head');
     selHead.appendChild(ce('b', '', '이 길의 보행신호'));
     selHead.appendChild(ce('span', '', d.signals.length + '곳'));
     sec.appendChild(selHead);
     if (d.signals.length) {
-      var cumM = 0, prevPt = gwValidLL(d.origin) ? d.origin : null;
+      var dpath = (gwValidLL(d.origin) && gwValidLL(d.dest) && d.path) ? d.path : null;
+      var dtm = gwTiming({ origin: gwValidLL(d.origin) ? d.origin : d.signals[0], dest: gwValidLL(d.dest) ? d.dest : d.signals[d.signals.length - 1], path: dpath, signals: d.signals });
       d.signals.forEach(function (s, i) {
-        if (prevPt) { cumM += haversine(prevPt.lat, prevPt.lon, s.lat, s.lon) * GW_WALK; prevPt = s; }
+        var cumM = dtm.items[i] ? dtm.items[i].distM : 0;
         var row = ce('div', 'gw-sig-row'); row.setAttribute('data-sig', s.id);
         var it = gwFindItem(s);
         var main = ce('div', 'gsr-main');
         main.appendChild(ce('b', '', (gwValidLL(d.origin) ? (i + 1) + '. ' : '') + (s.title || '횡단보도')));
         var subParts = [];
-        if (prevPt) subParts.push('도보 약 ' + fmtDist(Math.round(cumM)));
+        subParts.push((dpath ? '길 위 ' : '도보 약 ') + fmtDist(Math.round(cumM)));
         subParts.push(it ? gwBadgeOf(it).label : '예시');
         if (s.road && s.road !== s.title) subParts.push(s.road);
         main.appendChild(ce('span', '', subParts.join(' · ')));
         row.appendChild(main);
         row.appendChild(gwBtn('gsr-btn', '↑', function () { gwDraftMove(i, -1); }, { 'aria-label': '위로' }));
         row.appendChild(gwBtn('gsr-btn', '↓', function () { gwDraftMove(i, 1); }, { 'aria-label': '아래로' }));
-        row.appendChild(gwBtn('gsr-btn', '✕', function () { d.signals.splice(i, 1); gwPaintBuilder(); }, { 'aria-label': '빼기' }));
+        row.appendChild(gwBtn('gsr-btn', '✕', function () { d.signals.splice(i, 1); gwDraftEdited(d); gwPaintBuilder(); }, { 'aria-label': '빼기' }));
         sec.appendChild(row);
       });
     } else if (!gwValidLL(d.origin) || !gwValidLL(d.dest)) {
@@ -8236,6 +9250,7 @@
           row.appendChild(main);
           row.appendChild(gwBtn('gsr-btn add', '＋', function () {
             d.signals.push({ id: c.id, title: c.title, road: c.road || '', lat: c.lat, lon: c.lon, region: c.region || '' });
+            gwDraftEdited(d);
             gwPaintBuilder();
           }, { 'aria-label': c.title + ' 추가' }));
           addSec.appendChild(row);
@@ -8265,12 +9280,22 @@
       id: d.id || gwUid('r'), name: name,
       origin: { label: d.origin.label || '출발', lat: +d.origin.lat, lon: +d.origin.lon },
       dest: { label: d.dest.label || '도착', lat: +d.dest.lat, lon: +d.dest.lon },
-      signals: d.signals.map(function (s) { return { id: s.id, title: s.title, road: s.road || '', lat: s.lat, lon: s.lon, region: s.region || '' }; }),
+      signals: d.signals.map(gwSigCopy),
       updatedAt: Date.now()
     };
+    var pth = gwPackPath(d.path);
+    if (pth) {
+      rec.path = pth;
+      rec.road = d.road ? { src: 'osm-foot', distM: Math.round(+d.road.distM || 0), durSec: Math.round(+d.road.durSec || 0), at: d.road.at || Date.now() } : { src: 'osm-foot', distM: 0, durSec: 0, at: Date.now() };
+      if (d.alts && d.alts.length > 1) {
+        rec.alts = d.alts.map(function (a) { return { label: a.label || '', distM: Math.round(+a.distM || 0), durSec: Math.round(+a.durSec || 0), path: a.path, signals: (a.signals || []).map(gwSigCopy) }; });
+        rec.altIdx = Math.max(0, Math.round(+d.altIdx || 0));
+      }
+    }
     if (d.id) { GW.routes.forEach(function (r, i) { if (r.id === d.id) GW.routes[i] = rec; }); }
     else GW.routes.push(rec);
     gwSaveRoutes();
+    gwMarkLastRoute(rec.id);
     gwCloseModal();
     toast(d.id ? '길을 수정했어요' : '“' + name + '” 저장했어요 · 이 기기에만 보관돼요');
     GW.preview = null; GW.selectedId = rec.id; GW.view = 'detail';
@@ -8282,6 +9307,7 @@
     var r = null; GW.routes.forEach(function (x) { if (x.id === id) r = x; });
     if (!r) return;
     GW.preview = null; GW.selectedId = id; GW.view = 'detail';
+    gwMarkLastRoute(id);
     gwRenderTrips();
     gwEnsureTripsSheetFull();
     var tb = gwTripsBody(); if (tb) tb.scrollTop = 0;
@@ -8294,7 +9320,12 @@
   function gwSavePreviewRoute() {
     var p = GW.preview; if (!p) return;
     var rec = { id: gwUid('r'), name: '내 주변 미리보기', origin: { label: p.origin.label, lat: p.origin.lat, lon: p.origin.lon }, dest: { label: p.dest.label, lat: p.dest.lat, lon: p.dest.lon }, signals: p.signals.slice(), updatedAt: Date.now() };
-    GW.routes.push(rec); gwSaveRoutes(); GW.preview = null; GW.selectedId = rec.id; GW.view = 'detail';
+    if (p.path && p.path.length >= 2) {
+      rec.path = gwPackPath(p.path);
+      rec.road = p.road ? { src: 'osm-foot', distM: Math.round(+p.road.distM || 0), durSec: Math.round(+p.road.durSec || 0), at: p.road.at || Date.now() } : { src: 'osm-foot', distM: 0, durSec: 0, at: Date.now() };
+      if (p.alts && p.alts.length > 1) { rec.alts = p.alts; rec.altIdx = Math.max(0, Math.round(+p.altIdx || 0)); }
+    }
+    GW.routes.push(rec); gwSaveRoutes(); GW.preview = null; GW.selectedId = rec.id; GW.view = 'detail'; gwMarkLastRoute(rec.id);
     toast('이 길을 내 길에 저장했어요 · 이 기기에만 보관돼요');
     gwRenderTrips(); gwEnsureTripsSheetFull(); gwUpdateDetailLive(Date.now(), true);
   }
@@ -8402,6 +9433,7 @@
       var tb = gwTripsBody(); if (tb) tb.scrollTop = 0;
       gwEnsureSignals(route.signals).then(function () { gwUpdateDetailLive(Date.now(), true); });
       gwFitRoute(route);
+      gwEnsureRoutePath(route);
     });
   }
 
@@ -8425,6 +9457,12 @@
     top.appendChild(ce('span', 'gwh-kicker', '그린 웨이브 · 최적 출발'));
     var hp = ce('span', 'gwh-pace'); hp.id = 'gwHeroPace'; top.appendChild(hp);
     hero.appendChild(top);
+    var roadRow = ce('div', 'gwh-roadrow');
+    var roadB = ce('span', 'gwh-road' + (r.path && r.path.length >= 2 ? ' ok' : ''));
+    roadB.id = 'gwRoadBadge';
+    roadB.textContent = gwRouteBadgeText(r);
+    roadRow.appendChild(roadB);
+    hero.appendChild(roadRow);
     var rec = ce('div', 'gwh-rec'); rec.id = 'gwHeroRec';
     var recA = ce('span', 'gwh-rec-a'); recA.id = 'gwRecA'; rec.appendChild(recA);
     var recB = ce('b', 'gwh-rec-b'); recB.id = 'gwRecB'; rec.appendChild(recB);
@@ -8440,8 +9478,12 @@
     var notes = ce('div', 'gwh-notes'); notes.id = 'gwHeroNotes'; hero.appendChild(notes);
     body.appendChild(hero);
 
+    var altCard = (r.alts && r.alts.length > 1) ? gwBuildAltCard(r) : null;
+    if (altCard) body.appendChild(altCard);
+
     body.appendChild(gwBuildPaceCard());
     body.appendChild(gwBuildAlertCard());
+    body.appendChild(gwBuildFieldCard());
 
     var tlCard = ce('section', 'gw-card gw-tl-card');
     var tlHead = ce('div', 'gw-card-head');
@@ -8466,7 +9508,10 @@
       tl.appendChild(li);
     });
     tlCard.appendChild(tl);
-    tlCard.appendChild(ce('p', 'gw-tl-note', '신호를 누르면 지도에서 자세히 볼 수 있어요 · 도보 거리는 직선거리에 1.25배를 곱한 예상치예요.'));
+    var tlNote = (r.path && r.path.length >= 2)
+      ? '신호를 누르면 지도에서 자세히 볼 수 있어요 · 실제 보행 도로(OpenStreetMap)를 따라 잰 거리이고, 길 위 30m 안의 보행신호만 담았어요.'
+      : '신호를 누르면 지도에서 자세히 볼 수 있어요 · 도보 거리는 직선거리에 1.25배를 곱한 예상치예요.';
+    tlCard.appendChild(ce('p', 'gw-tl-note', tlNote));
     body.appendChild(tlCard);
 
     if (r.preview) {
@@ -8474,9 +9519,20 @@
       saveRow.appendChild(gwBtn('gw-btn primary wide', '이 길 저장하기', gwSavePreviewRoute, { id: 'gwSavePreviewBtn' }));
       body.appendChild(saveRow);
     }
-    body.appendChild(ce('p', 'gw-foot', '예측은 공공데이터 주기·주민 실측·실시간 값을 바탕으로 한 예상이에요 · 실제 횡단 전 신호등을 꼭 눈으로 확인하세요.'));
+    body.appendChild(ce('p', 'gw-foot', '예측은 공공데이터 주기·주민 실측·실시간 값을 바탕으로 한 예상이에요 · 실제 횡단 전 신호등을 꼭 눈으로 확인하세요. 도로 경로·날씨는 OpenStreetMap·Open-Meteo(무료)에서 계산해요.'));
     gwUpdateAlertUI();
     gwUpdateDetailLive(Date.now(), true);
+    gwPaintFieldBox();
+    gwWeatherEnsure();
+    gwEnsureRoutePath(r);
+    gwLoadFieldReports(r);
+    if (r.alts && r.alts.length > 1) {
+      var ac = gwAltCands(r);
+      gwAiRequest(r, ac, function () {
+        var box = $('gwAltAi');
+        if (box && gwActiveRoute() === r) gwPaintAiInto(box, r);
+      });
+    }
   }
   function gwBuildAlertCard() {
     var card = ce('section', 'gw-card gw-alert-card');
@@ -8593,7 +9649,20 @@
       (function (rr) { gwEnsureSignals(rr.signals).then(function () { rr._ensuring = false; gwUpdateDetailLive(Date.now(), true); }); })(r);
     }
     var n = timing.items.length;
-    setText($('gwHeroPace'), gwPaceLabel(GW.pace).label + ' ' + GW.pace.toFixed(1) + ' m/s');
+    var wv = GW.weather;
+    var paceTxt = gwPaceLabel(GW.pace).label + ' ' + GW.pace.toFixed(1) + ' m/s';
+    if (wv && wv.ok && wv.factor < 1) {
+      if (GW.wxpace) paceTxt = gwPaceLabel(GW.pace).label + ' ' + GW.pace.toFixed(1) + '→' + gwEffPace().toFixed(2) + ' m/s · 날씨 -' + wv.pct + '%';
+      else paceTxt += ' · 날씨 보정 꺼짐';
+    }
+    setText($('gwHeroPace'), paceTxt);
+    var rb = $('gwRoadBadge');
+    if (rb) {
+      var rbt = gwRouteBadgeText(r);
+      if (rb._t !== rbt) { rb._t = rbt; rb.textContent = rbt; }
+      var rbCls = 'gwh-road' + (r.path && r.path.length >= 2 ? ' ok' : '');
+      if (rb.className !== rbCls) rb.className = rbCls;
+    }
     var opt = (timing.allResolved && n) ? gwOptimize(timing, now) : null;
     var cd = (GW.countdown && GW.countdown.routeId === gwRouteKey(r)) ? GW.countdown : null;
     var navHere = !!(GW.nav && GW.nav.key === gwRouteKey(r));
@@ -8614,17 +9683,28 @@
         setText(recA, '신호 시간을 계산하고 있어요…'); setText(recB, ''); setText(recSub, '');
         setText($('gwHeroNow'), '');
       }
-      setText($('gwHeroMeta'), '총 ' + fmtDist(Math.round(timing.totalM)) + ' · 약 ' + Math.max(1, Math.round(timing.totalSec / 60)) + '분 · 신호 ' + n + '곳');
+      var arrTxt = '';
+      if (opt) {
+        var arr = new Date(now + Math.round((opt.best.d + timing.totalSec + opt.best.waitSec) * 1000));
+        arrTxt = ' · 도착 예상 ' + pad2(arr.getHours()) + ':' + pad2(arr.getMinutes());
+      }
+      setText($('gwHeroMeta'), '총 ' + fmtDist(Math.round(timing.totalM)) + ' · 약 ' + Math.max(1, Math.round(timing.totalSec / 60)) + '분 · 신호 ' + n + '곳' + arrTxt);
     }
 
     var noteW = $('gwHeroNotes');
     if (noteW) {
       var anyExample = timing.items.some(function (t) { return !t.it || gwBadgeOf(t.it).cls === 'example'; });
-      var notePlain = (GW.notify && gwNotifyPerm() === 'granted') ? '화면을 켜 둔 동안 소리·진동과 휴대폰 알림으로 알려 드려요' : '화면을 켜 둔 동안 소리·진동으로 알려 드려요';
-      var nhKey = (anyExample ? '1' : '0') + notePlain;
+      var notePlain = (GW.notify && gwNotifyPerm() === 'granted') ? '화면을 켜 둔 동안 소리·진동과 휴대폰 알림으로 알려 드려요' : '화면을 켜 둔 동안 소리·진동, 음성 코칭으로 알려 드려요';
+      var wxNote = '';
+      if (wv && wv.ok) {
+        if (GW.wxpace && wv.factor < 1) wxNote = wv.icon + ' ' + wv.label + ' ' + wv.tempTxt + ' · ' + wv.reason + ' 걸음 속도 -' + wv.pct + '% 보정 (' + GW.pace.toFixed(1) + '→' + gwEffPace().toFixed(2) + ' m/s)';
+        else wxNote = wv.icon + ' ' + wv.label + ' ' + wv.tempTxt + ' · 걸음 속도 보정 없음';
+      }
+      var nhKey = (anyExample ? '1' : '0') + notePlain + '|' + wxNote;
       if (noteW._k !== nhKey) {
         noteW._k = nhKey; clearNode(noteW);
         if (anyExample) noteW.appendChild(ce('span', 'gwh-note ex', '예시 주기가 포함된 길이에요. 실측·보정하면 더 정확해져요.'));
+        if (wxNote) noteW.appendChild(ce('span', 'gwh-note wx', wxNote));
         noteW.appendChild(ce('span', 'gwh-note', notePlain));
       }
     }
@@ -8765,9 +9845,7 @@
     if (!map || !mapReady || !window.kakao) return;
     var n = GW.nav; if (!n) return;
     gwClearRouteDraw();
-    var path = [new kakao.maps.LatLng(route.origin.lat, route.origin.lon)];
-    route.signals.forEach(function (s) { path.push(new kakao.maps.LatLng(s.lat, s.lon)); });
-    path.push(new kakao.maps.LatLng(route.dest.lat, route.dest.lon));
+    var path = gwRouteLatLngs(route);
     if (kakao.maps.Polyline) {
       n.polyBg = new kakao.maps.Polyline({ map: map, path: path, strokeWeight: 9, strokeColor: '#FFFFFF', strokeOpacity: 0.92, strokeStyle: 'solid' });
       n.poly = new kakao.maps.Polyline({ map: map, path: path, strokeWeight: 5, strokeColor: '#03C75A', strokeOpacity: 0.9, strokeStyle: 'solid' });
@@ -8784,6 +9862,10 @@
       b.extend(new kakao.maps.LatLng(route.origin.lat, route.origin.lon));
       route.signals.forEach(function (s) { b.extend(new kakao.maps.LatLng(s.lat, s.lon)); });
       b.extend(new kakao.maps.LatLng(route.dest.lat, route.dest.lon));
+      if (route.path && route.path.length >= 2) {
+        for (var bi = 0; bi < route.path.length; bi += 2) b.extend(new kakao.maps.LatLng(route.path[bi][0], route.path[bi][1]));
+        b.extend(new kakao.maps.LatLng(route.path[route.path.length - 1][0], route.path[route.path.length - 1][1]));
+      }
       map.setBounds(b);
       if (GW.nav) { try { map.setLevel(Math.min(12, map.getLevel() + 1)); } catch (e) {} }
       try {
@@ -8808,10 +9890,14 @@
     if (!route) return;
     if (!map || !mapReady) { toast('지도를 불러온 뒤 다시 시도해 주세요'); return; }
     gwClosePick(true); gwCloseModal(); gwCancelCountdown(true);
-    GW.nav = { key: gwRouteKey(route), route: route, idx: 0, prevDist: null, baseDist: null, reached: {}, alerted: {}, simPos: null, poly: null, polyBg: null, pins: [], nextOverlay: null, startedAt: Date.now(), startedTracking: false };
+    if (route.id && !route.preview) gwMarkLastRoute(route.id);
+    GW.nav = { key: gwRouteKey(route), route: route, idx: 0, prevDist: null, baseDist: null, reached: {}, alerted: {}, simPos: null, poly: null, polyBg: null, pins: [], nextOverlay: null, startedAt: Date.now(), startedTracking: false, arrivedAnnounced: false };
     var hud = $('navHud');
     if (hud) { hud.hidden = false; hud.removeAttribute('data-stage'); }
     document.body.classList.add('gw-nav-on');
+    gwUpdateNavToggles();
+    gwVoiceSay('보행자 신호 안내를 시작할게요', true);
+    if (!route.path) gwEnsureRoutePath(route);
     gwDrawRoute(route);
     gwFitRoute(route);
     if (sheetMode !== 'home') setSheetMode('home');
@@ -8828,6 +9914,7 @@
     toast('안내를 시작할게요 · 곧 나올 보행자 신호를 알려드려요');
   }
   function gwEndGuidance(silent) {
+    try { if (gwVoiceSupported()) window.speechSynthesis.cancel(); } catch (e) {}
     if (!GW.nav) { var h0 = $('navHud'); if (h0) h0.hidden = true; document.body.classList.remove('gw-nav-on'); return; }
     var wasTracking = GW.nav.startedTracking;
     gwClearRouteDraw();
@@ -8869,7 +9956,8 @@
     var cur = pos || { lat: r.origin.lat, lon: r.origin.lon };
     var rawDist = haversine(cur.lat, cur.lon, sig.lat, sig.lon);
     var wasPrev = n.prevDist;
-    var etaSec = rawDist / GW.pace;
+    var navPace = gwEffPace();
+    var etaSec = rawDist / navPace;
     var ev = it ? gwEvalSignal(it, now + etaSec * 1000) : null;
 
     /* 자동 진행: 25m 안까지 갔다가 다시 멀어지거나, 다음 신호가 더 가까워지면 다음으로 */
@@ -8919,7 +10007,7 @@
       if (n.idx < sigs.length - 1) {
         var ns = sigs[n.idx + 1], nit = gwFindItem(ns);
         var nd = haversine(cur.lat, cur.lon, ns.lat, ns.lon);
-        var nev = nit ? gwEvalSignal(nit, now + (nd / GW.pace) * 1000) : null;
+        var nev = nit ? gwEvalSignal(nit, now + (nd / navPace) * 1000) : null;
         var nTxt = nev ? (nev.pass ? '초록 예상' : (nev.phase === 'red' ? '빨강 예상' : '점멸 예상')) : '';
         setText(nx, '다음 → ' + (ns.title || '횡단보도') + ' · ' + fmtDist(Math.round(nd)) + (nTxt ? ' · ' + nTxt : ''));
       } else setText(nx, '마지막 신호예요');
@@ -8953,6 +10041,10 @@
         gwAlertCue('nav60');
         toast(msg60);
         gwNotify('gw-nav-60-' + sig.id, '곧 나올 보행자 신호', msg60);
+        /* 폰 안 보고 걷는 코칭: 60m 앞 음성 + 통과(1번)/대기(2번) 진동 */
+        gwVoiceSay(ev.pass ? '앞 신호 60미터, 지금 속도로 통과 예상이에요'
+          : (ev.phase === 'red' ? '앞 신호 60미터, 도착하면 빨강이라 잠깐 기다려야 해요' : '앞 신호 60미터, 점멸이에요. 서두르지 마세요'));
+        gwVib(ev.pass ? GW_VIB_PASS : GW_VIB_WAIT);
       }
     }
     if (rawDist <= 120 && it) {
@@ -8966,8 +10058,27 @@
           gwAlertCue('nav5');
           toast((sig.title || '횡단보도') + ' · ' + m5);
           gwNotify('gw-nav-5-' + sig.id + '-' + stNow.phase, '보행자 신호 5초 전', (sig.title || '횡단보도') + ' · ' + m5);
+          gwVoiceSay(stNow.phase === 'green' ? '5초 뒤 빨강으로 바뀌어요. 멈춰 주세요' : '5초 뒤 초록불이에요');
+          gwVib(stNow.phase === 'green' ? GW_VIB_WAIT : GW_VIB_PASS);
         }
       }
+    }
+    /* 도착 임박 음성 안내(한 번) */
+    if (!n.arrivedAnnounced) {
+      var toDest = haversine(cur.lat, cur.lon, r.dest.lat, r.dest.lon);
+      if (toDest <= 45) {
+        n.arrivedAnnounced = true;
+        gwVoiceSay('도착지가 45미터 앞이에요. 곧 도착해요');
+        gwVib(GW_VIB_PASS);
+        toast('도착지가 ' + fmtDist(Math.round(toDest)) + ' 앞이에요');
+      }
+    }
+    var nrd = $('nhRoad');
+    if (nrd) {
+      var nrt = (r.path && r.path.length >= 2) ? '🛣 실제 도로' : '직선 추정';
+      if (nrd._t !== nrt) { nrd._t = nrt; nrd.textContent = nrt; }
+      var nrc = 'nh-road' + (r.path && r.path.length >= 2 ? ' ok' : '');
+      if (nrd.className !== nrc) nrd.className = nrc;
     }
   }
 
@@ -9015,6 +10126,17 @@
       else gwUpdateListSummaries(now);
     }
     if (GW.nav) gwNavRefresh(now, false);
+    /* 날씨·1초 출발 카드: 약 0.9초마다 (지도 중심이 잠시 멈췄을 때만 날씨 요청) */
+    if (!GW._quickAt || now - GW._quickAt >= 600) {
+      GW._quickAt = now;
+      if (!GW.weather || !GW.weather.ok || now - (GW.weather.at || 0) > GW_WX_TTL_MS) {
+        var pt = gwWeatherPoint();
+        var k = pt ? ((Math.round(pt.lat * 50) / 50).toFixed(2) + ',' + (Math.round(pt.lon * 50) / 50).toFixed(2)) : '';
+        if (k && k !== GW._wxLastKey) GW._wxLastKey = k;   /* 지도가 움직이는 중엔 기다렸다가 */
+        else if (k) gwWeatherEnsure();
+      }
+      gwQuickSync();
+    }
   }
 
   /* ─────────── 초기화 ─────────── */
@@ -9032,6 +10154,17 @@
     on($('gwModalClose'), 'click', function () { gwCloseModal(); });
     on($('gwModalBackdrop'), 'click', function () { gwCloseModal(); });
     on($('shAddRoute'), 'click', gwOpenAddSignal);
+    on($('nhVoice'), 'click', gwToggleVoice);
+    on($('nhVib'), 'click', gwToggleVib);
+    on($('gwQuickGo'), 'click', gwQuickStart);
+    on($('gwQuickFold'), 'click', function () { gwQuickFoldToggle(true); });
+    on($('gwQuickExpand'), 'click', function () { gwQuickFoldToggle(false); });
+    on($('gwWxChip'), 'click', function () {
+      var w = GW.weather;
+      if (w && w.ok) toast(w.chip + ' · ' + w.tip);
+      else gwWeatherEnsure(true);
+    });
+    gwUpdateNavToggles();
     var tb = $('tripsBody'); if (tb) tb.addEventListener('scroll', updateScrollFade, { passive: true });
   }
 
@@ -9053,10 +10186,21 @@
         timing: timing ? { n: timing.items.length, totalM: Math.round(timing.totalM), totalSec: Math.round(timing.totalSec), allResolved: timing.allResolved, items: timing.items.map(function (t) { return { id: t.sig.id, title: t.sig.title, lat: t.sig.lat, lon: t.sig.lon, distM: Math.round(t.distM), etaSec: +t.etaSec.toFixed(2), resolved: !!t.it }; }) } : null,
         opt: opt ? { atMs: now, maxD: opt.maxD, bestD: opt.best.d, bestPassed: opt.best.passed, bestWait: +opt.best.waitSec.toFixed(2), nowPassed: opt.now.passed, nowWait: +opt.now.waitSec.toFixed(2), nowItems: opt.now.items.map(function (x) { return x ? { phase: x.phase, stage: x.stage, pass: x.pass, remainSec: +x.remainSec.toFixed(2), waitSec: +x.waitSec.toFixed(2) } : null; }) } : null,
         countdown: GW.countdown ? { routeId: GW.countdown.routeId, remainMs: Math.max(0, GW.countdown.endAt - Date.now()) } : null,
-        nav: nav ? { key: nav.key, idx: nav.idx, n: nav.route.signals.length, hasPoly: !!nav.poly, simPos: nav.simPos, pos: gwNavPos() } : null,
+        nav: nav ? { key: nav.key, idx: nav.idx, n: nav.route.signals.length, hasPoly: !!nav.poly, simPos: nav.simPos, pos: gwNavPos(), polyPts: nav.poly && nav.poly.getPath ? (function () { try { return nav.poly.getPath().length; } catch (e) { return null; } })() : null, onRoad: !!(nav.route.path && nav.route.path.length >= 2) } : null,
         hud: { hidden: $('navHud').hidden, stage: $('navHud').getAttribute('data-stage'), dist: $('nhDist').textContent, name: $('nhName').textContent, badge: $('nhBadge').textContent, state: $('nhState').textContent, cue: $('nhCue').textContent, next: $('nhNext').textContent, idx: $('nhIdx').textContent },
         modal: { hidden: $('gwModal').hidden, title: $('gwmTitle') ? $('gwmTitle').textContent : '' },
         pick: GW.pick ? { target: GW.pick.target } : null,
+        effPace: +gwEffPace().toFixed(3), wxpace: !!GW.wxpace, voice: !!GW.voice, vib: !!GW.vib, candBuilds: GW._candBuilds || 0,
+        voiceLog: GW.voiceLog.map(function (x) { return x.text; }), vibLog: GW.vibLog.map(function (x) { return x.p; }),
+        weather: GW.weather ? { ok: !!GW.weather.ok, key: GW.weather.key, temp: GW.weather.temp, label: GW.weather.label, icon: GW.weather.icon, chip: GW.weather.chip, chipTxt: GW.weather.chipTxt, tempTxt: GW.weather.tempTxt, factor: GW.weather.factor, pct: GW.weather.pct, snow: !!GW.weather.snow, rain: !!GW.weather.rain, wind: !!GW.weather.wind, cold: !!GW.weather.cold, tip: GW.weather.tip, at: GW.weather.at } : null,
+        routePath: r ? { has: !!(r.path && r.path.length >= 2), n: (r.path && r.path.length) || 0, routing: !!r._routing, roadFail: !!r.roadFail, distM: r.road ? r.road.distM : null, alts: (r.alts && r.alts.length) || 0, altIdx: r.altIdx == null ? 0 : r.altIdx, onRoad: !!timing.onRoad } : null,
+        draft: GW.draft ? { state: GW.draft._routeState || '', pick: GW.draft._pick, nSig: (GW.draft.signals || []).length, hasPath: !!(GW.draft.path && GW.draft.path.length >= 2), pathN: (GW.draft.path && GW.draft.path.length) || 0, alts: (GW.draft.alts && GW.draft.alts.length) || 0, ai: GW.draft._ai || '', aiKind: GW.draft._aiKind || '', aiBusy: !!GW.draft._aiBusy,
+          cands: (GW.draft._routes || []).map(function (c) { return { label: c.label, distM: c.distM, walkSec: Math.round(c.walkSec), nSig: c.nSig, waitSec: c.waitSec == null ? null : +c.waitSec.toFixed(1), bestD: c.bestD, passed: c.passed, arriveSec: +c.arriveSec.toFixed(1), sigs: (c.sigs || []).map(function (x) { return x.id; }), pathN: c.path.length, waitTxt: c.waitTxt }; }) } : null,
+        altCands: (r && r.alts && r.alts.length > 1) ? gwAltCands(r).map(function (c) { return { label: c.label, distM: c.distM, nSig: c.nSig, waitSec: c.waitSec == null ? null : +c.waitSec.toFixed(1), bestD: c.bestD, sigs: (r.alts[c.idx].signals || []).map(function (x) { return x.id; }) }; }) : null,
+        ai: (r && r._ai) ? { text: r._ai, kind: r._aiKind || '', busy: !!r._aiBusy } : null,
+        quick: { wrapHidden: $('gwTop') ? $('gwTop').hidden : null, cardHidden: $('gwQuickCard') ? $('gwQuickCard').hidden : null, miniHidden: $('gwQuickExpand') ? $('gwQuickExpand').hidden : null, text: $('gwQuickTxt') ? $('gwQuickTxt').textContent : '', miniTxt: $('gwQuickMiniTxt') ? $('gwQuickMiniTxt').textContent : '', chipHidden: $('gwWxChip') ? $('gwWxChip').hidden : null, chip: $('gwWxChip') ? $('gwWxChip').textContent : '', fold: !!GW.quickFold },
+        reports: GW.reports ? { key: GW.reports.key, state: GW.reports.state, items: GW.reports.items.map(function (x) { return { sigId: x.sigId, kw: x.kw, text: x.text }; }) } : null,
+        fieldBox: $('gwFieldBox') ? $('gwFieldBox').textContent : '',
         lsKeys: (function () { var a = []; try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && k.indexOf('kr_gw') === 0) a.push(k); } } catch (e) {} return a.sort(); })()
       };
     },
@@ -9088,6 +10232,25 @@
     badgeOfState: function (st) { return gwBadgeOfState(st); },
     mapCenter: function (lat, lng, level) { try { map.setLevel(level || 4); map.setCenter(new kakao.maps.LatLng(lat, lng)); scheduleViewport(80); return true; } catch (e) { return false; } },
     countdownJump: function (ms) { if (!GW.countdown) return false; GW.countdown.endAt = Date.now() + Math.max(0, Number(ms) || 0); return true; },
+    /* 검증용: 날씨 응답(current)을 그대로 넣어 본다 · null 이면 비움 */
+    mockWeather: function (cur) {
+      if (!cur) { GW.weather = null; gwOnWeatherChange(); return null; }
+      var a = gwWxAssess(cur);
+      if (!a) return null;
+      gwSetWeather('mock', Date.now(), a); gwOnWeatherChange();
+      return gwDebugApi.state().weather;
+    },
+    refreshWeather: function () { GW._wxFailAt = 0; GW._wxFailKey = ''; gwWeatherEnsure(true); return true; },
+    quickSync: function () { gwQuickSync(true); return gwDebugApi.state().quick; },
+    mockReports: function (items) { var rr = gwActiveRoute(); GW.reports = { key: rr ? gwRouteKey(rr) : '', items: items || [], state: 'mock' }; gwPaintFieldBox(); return true; },
+    forgetAi: function () { GW.aiCache = {}; GW._aiLastAt = 0; try { localStorage.removeItem(GW_AI_LS); } catch (e) {} return true; },
+    routeLatLngCount: function () { var r = gwActiveRoute(); if (!r) return 0; try { return gwRouteLatLngs(r).length; } catch (e) { return -1; } },
+    draftPath: function () { return (GW.draft && GW.draft.path) ? GW.draft.path : null; },
+    draftSignals: function () { return (GW.draft && GW.draft.signals) ? GW.draft.signals : null; },
+    routePathCoords: function () { var r = gwActiveRoute(); return (r && r.path) ? r.path : null; },
+    altPathCoords: function (i) { var r = gwActiveRoute(); return (r && r.alts && r.alts[i]) ? r.alts[i].path : null; },
+    fieldTipText: function () { return $('gwFieldBox') ? $('gwFieldBox').textContent : ''; },
+    regenRoutePath: function (id) { var r = null; GW.routes.forEach(function (x) { if (x.id === id) r = x; }); if (!r) return false; delete r.path; delete r.road; delete r.alts; r.roadFail = false; r._routing = false; gwEnsureRoutePath(r); return true; },
     countdownState: function () { return GW.countdown ? { routeId: GW.countdown.routeId, total: GW.countdown.total, remainMs: Math.max(0, GW.countdown.endAt - Date.now()), beeped5: !!GW.countdown.beeped5 } : null; }
   };
 

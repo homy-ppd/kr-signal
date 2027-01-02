@@ -1421,7 +1421,7 @@ button.pm-row:hover { background: var(--surface-3); }
 .nav-hud.nh-anim .nh-row2 { animation: nhSwap .34s cubic-bezier(.22, 1, .36, 1) .03s both; }
 @keyframes nhSwap { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
 body.gw-nav-on .live-banner { opacity: 0; pointer-events: none; }
-body.gw-nav-on .signal-hud { top: calc(var(--top-h, 100px) + 132px); }
+body.gw-nav-on .signal-hud { top: calc(var(--top-h, 100px) + 146px); }
 body.gw-nav-on .gw-pick { display: none; }
 
 /* 지도에 그리는 길 선 · 출발/도착 핀 · 다음 신호 마커 */
@@ -1456,7 +1456,7 @@ body.gw-nav-on .gw-pick { display: none; }
   .trips-body { padding-bottom: 18px; }
   .nav-hud { left: calc(380px + 14px); right: auto; width: min(420px, calc(100vw - 380px - 72px)); top: 14px; }
   .gw-pick { left: calc(380px + 14px); right: auto; width: min(420px, calc(100vw - 380px - 72px)); top: 14px; }
-  body.gw-nav-on .signal-hud { top: 148px; }
+  body.gw-nav-on .signal-hud { top: 152px; }
 }
 
 /* 절제된 모션: 움직임을 줄여 달라고 하면 전환·애니메이션을 끈다 */
@@ -1530,3 +1530,103 @@ body.gw-nav-on .gw-pick { display: none; }
 .msg .ticket-card .tc-desc { margin-top: 4px; font-size: 12px; color: var(--ink); word-break: break-word; }
 .msg .ticket-card .tc-tail { margin-top: 4px; font-size: 11px; color: var(--ink-3); }
 .msg .ticket-card .tc-go { margin-top: 8px; }
+
+/* ═══════════════════════════════════════════════════════════════════
+   실제 도로 길안내 · 후보 비교 · 날씨 코칭 · 1초 출발 카드 · 음성·진동 HUD
+   ═══════════════════════════════════════════════════════════════════ */
+/* 지도 위: 현재 지역 날씨 칩 + 1초 출발 카드 */
+.gw-top { position: fixed; top: calc(var(--top-h, 100px) + 6px); left: calc(10px + env(safe-area-inset-left, 0px)); right: calc(10px + env(safe-area-inset-right, 0px)); z-index: 28; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none; }
+.gw-top > * { pointer-events: auto; }
+.gw-wx-chip { display: inline-flex; align-items: center; gap: 4px; height: 27px; max-width: 100%; padding: 0 10px 0 8px; border-radius: 999px; border: var(--float-border); background: rgba(255, 255, 255, .94); box-shadow: 0 1px 6px rgba(0, 0, 0, .1); -webkit-backdrop-filter: blur(12px) saturate(150%); backdrop-filter: blur(12px) saturate(150%); font-size: 11px; font-weight: 700; color: var(--ink-2); letter-spacing: -.02em; white-space: nowrap; cursor: pointer; transition: transform .14s var(--ease), background .2s; }
+.gw-wx-chip .gwwx-ico { font-size: 13px; line-height: 1; }
+.gw-wx-chip .gwwx-txt { overflow: hidden; text-overflow: ellipsis; }
+.gw-wx-chip.warn { background: #FFF7E6; border-color: rgba(245, 158, 11, .35); color: #8A5A00; }
+.gw-wx-chip:active { transform: scale(.97); }
+.gw-quick { display: flex; align-items: stretch; width: 100%; max-width: 100%; height: 40px; border-radius: 14px; background: rgba(255, 255, 255, .97); border: 1px solid rgba(3, 199, 90, .24); box-shadow: 0 3px 14px rgba(15, 23, 42, .14); overflow: hidden; animation: gwQcIn .3s var(--ease); }
+@keyframes gwQcIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.gw-qc-main { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 7px; padding: 0 4px 0 8px; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.gw-qc-ico { flex: 0 0 auto; width: 25px; height: 25px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-ink); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+.gw-qc-txt { flex: 1 1 auto; min-width: 0; font-size: 12px; font-weight: 700; color: var(--ink); letter-spacing: -.025em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.gw-qc-go { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 9px; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(3, 199, 90, .3); }
+.gw-qc-fold { flex: 0 0 auto; width: 32px; height: 100%; border: 0; border-left: 1px solid rgba(15, 23, 42, .07); background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.gw-qc-fold:active { background: var(--surface-2); }
+.gw-qc-mini { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px 0 10px; border-radius: 999px; border: 1px solid rgba(3, 199, 90, .24); background: rgba(255, 255, 255, .96); box-shadow: 0 2px 10px rgba(15, 23, 42, .12); font-size: 11.5px; font-weight: 700; color: var(--ink-2); letter-spacing: -.02em; white-space: nowrap; cursor: pointer; }
+.gw-qc-mini .gw-qcm-chev { color: var(--muted); font-size: 10px; }
+.gw-qc-mini:active { transform: scale(.97); }
+body.gw-qc-on .signal-hud { top: calc(var(--top-h, 100px) + 88px); }
+
+/* 가는 길 안내 HUD: 음성·진동 토글 + 도로 경로 배지 */
+.nh-row3 { display: flex; align-items: center; gap: 5px; }
+.nh-tog { height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid rgba(15, 23, 42, .1); background: #fff; color: var(--muted); font-size: 10.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; transition: background .18s, color .18s, border-color .18s, transform .12s var(--ease); }
+.nh-tog.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-ink); }
+.nh-tog:active { transform: scale(.95); }
+.nh-road { margin-left: auto; font-size: 10px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.nh-road.ok { color: var(--accent-ink); }
+
+/* 히어로 배지 · 날씨 메모 */
+.gwh-roadrow { display: flex; align-items: center; gap: 6px; margin-top: -2px; }
+.gwh-road { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; background: #F2F4F6; color: var(--muted); font-size: 9.5px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+.gwh-road.ok { background: var(--accent-soft); color: var(--accent-ink); }
+.gwh-note.wx { color: var(--ink-3); font-weight: 600; }
+
+/* 길 목록: 날씨 줄 */
+.gw-wx-row { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-radius: 14px; background: linear-gradient(165deg, #F4F9FF 0%, #FFFFFF 70%); border: 1px solid rgba(43, 127, 255, .14); }
+.gw-wx-row.warn { background: linear-gradient(165deg, #FFF8E8 0%, #FFFFFF 70%); border-color: rgba(245, 158, 11, .28); }
+.gwwr-ico { flex: 0 0 auto; font-size: 20px; line-height: 1; }
+.gwwr-t { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.gwwr-t b { font-size: 12.5px; font-weight: 700; color: var(--ink); letter-spacing: -.02em; }
+.gwwr-t span { font-size: 10.5px; color: var(--muted); line-height: 1.4; word-break: keep-all; }
+
+/* 편집 모달: 실제 도로 경로 후보 카드 + AI 추천 */
+.gwb-route-sec { gap: 7px; }
+.gw-cands { display: flex; flex-direction: column; gap: 6px; }
+.gw-cand { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 9px 11px; border-radius: 13px; border: 1px solid rgba(15, 23, 42, .09); background: #fff; text-align: left; cursor: pointer; transition: border-color .18s, background .18s, transform .14s var(--ease); }
+.gw-cand:active { transform: scale(.985); }
+.gw-cand.on { border-color: var(--accent); background: #F4FBF7; box-shadow: 0 0 0 2px rgba(3, 199, 90, .12); }
+.gwc-top, .gwa-top { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.gwc-no, .gwa-no { flex: 0 0 auto; font-size: 12px; font-weight: 800; color: var(--ink); }
+.gwc-lab, .gwa-lab { flex: 1 1 auto; min-width: 0; font-size: 12px; font-weight: 700; color: var(--ink); letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gwc-pick, .gwa-on { flex: 0 0 auto; height: 18px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 9.5px; font-weight: 800; display: inline-flex; align-items: center; white-space: nowrap; }
+.gwc-meta, .gwa-meta { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.gwc-wait, .gwa-wait { font-size: 11px; font-weight: 700; color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+.gw-ai { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 5px 6px; padding: 8px 9px; border-radius: 11px; background: var(--surface-2); }
+.gw-ai.ai { background: #F1F5FF; }
+.gwai-badge { flex: 0 0 auto; height: 18px; padding: 0 6px; border-radius: 999px; background: #E5E8EB; color: var(--ink-3); font-size: 9.5px; font-weight: 800; display: inline-flex; align-items: center; white-space: nowrap; }
+.gw-ai.ai .gwai-badge { background: #DCE7FF; color: #1D4ED8; }
+.gwai-t { flex: 1 1 150px; min-width: 0; font-size: 11.5px; font-weight: 600; color: var(--ink-2); line-height: 1.45; word-break: keep-all; }
+.gwai-wait { flex: 1 1 100%; font-size: 10px; color: var(--subtle); }
+.gw-fb { display: flex; align-items: flex-start; gap: 6px; padding: 8px 9px; border-radius: 11px; background: #FFF8E6; }
+.gw-fb-badge { flex: 0 0 auto; height: 18px; padding: 0 6px; border-radius: 999px; background: #FDE68A; color: #7A4B00; font-size: 9.5px; font-weight: 800; display: inline-flex; align-items: center; white-space: nowrap; }
+.gw-fb-t { flex: 1 1 auto; min-width: 0; font-size: 10.5px; color: #7A4B00; line-height: 1.45; word-break: keep-all; }
+
+/* 길 상세: 길 후보 전환 카드 */
+.gw-alt-card { display: flex; flex-direction: column; gap: 7px; }
+.gw-alts { display: flex; flex-direction: column; gap: 6px; }
+.gw-alt-row { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 9px 11px; border-radius: 13px; border: 1px solid rgba(15, 23, 42, .09); background: #fff; text-align: left; cursor: pointer; transition: border-color .18s, background .18s, transform .14s var(--ease); }
+.gw-alt-row:active { transform: scale(.985); }
+.gw-alt-row.on { border-color: var(--accent); background: #F4FBF7; box-shadow: 0 0 0 2px rgba(3, 199, 90, .12); }
+
+/* 보행 주의 · 현장 알림 */
+.gw-field-card { display: flex; flex-direction: column; gap: 7px; }
+.gwf { display: flex; flex-direction: column; gap: 6px; }
+.gwf-rep, .gwf-tip { display: flex; align-items: flex-start; gap: 7px; padding: 8px 9px; border-radius: 11px; background: var(--surface-2); }
+.gwf-tip.warn { background: #FFF7E6; }
+.gwf-ico { flex: 0 0 auto; font-size: 14px; line-height: 1.3; }
+.gwf-tx { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; font-size: 11.5px; color: var(--ink-2); line-height: 1.45; word-break: keep-all; }
+.gwf-tx b { font-size: 11.5px; font-weight: 700; color: var(--ink); }
+.gwf-tx span { font-size: 10.5px; color: var(--muted); }
+.gwf-none { margin: 0; font-size: 10.5px; color: var(--subtle); line-height: 1.45; word-break: keep-all; }
+
+@media (min-width: 701px) {
+  .gw-top { left: max(16px, calc(50% - 430px)); right: max(16px, calc(50% - 430px)); }
+}
+@media (min-width: 900px) {
+  .gw-top { left: calc(380px + 14px); right: auto; top: 14px; width: min(420px, calc(100vw - 380px - 72px)); }
+  body.gw-qc-on .signal-hud { top: 104px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gw-quick { animation: none !important; }
+  .gw-wx-chip, .gw-cand, .gw-alt-row, .nh-tog, .gw-qc-mini { transition: none !important; }
+}
+.gw-qc-wx { flex: 0 0 auto; display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 999px; background: var(--surface-3); color: var(--ink-3); font-size: 10px; font-weight: 700; letter-spacing: -.02em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gw-qc-wx.corr { background: #FFF4DE; color: #8A5A00; }

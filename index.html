@@ -125,6 +125,7 @@
     <li><i class="ip-dot amber" aria-hidden="true"></i><span>신호 초는 실측 전 <b>예시값</b> · 현장에서 <b>원탭 풀 사이클</b>로 맞추면 <b>주민 실측</b>으로 바뀜</span></li>
     <li><i class="ip-dot indigo" aria-hidden="true"></i><span><b>실시간</b> 필터: 서울 T-Data 보행신호(보고 있는 교차로 1곳씩 조회) · 행안부 15157604 울산 <b>차량신호</b>(직진·좌회전 기준 · 보행신호 아님) · 모두 참고용이며 수정 잠금</span></li>
     <li><i class="ip-dot green" aria-hidden="true"></i><span>필터: <b>신호 있음</b>(보행신호 횡단보도·신호등 지점) · <b>실시간</b>(서울 보행·울산 차량) · <b>확인 전</b>(공공데이터에 보행신호 정보가 없어 현장 확인이 필요한 지점)</span></li>
+    <li><i class="ip-dot indigo" aria-hidden="true"></i><span><b>내 길</b> 도로 경로: OpenStreetMap 보행 라우팅(FOSSGIS · ODbL) · 길 위 30m 안의 보행신호만 자동 매칭 · 날씨: Open-Meteo (무료·키 없음)</span></li>
     <li><i class="ip-dot slate" aria-hidden="true"></i><span>두 손가락 비틀기(모바일) · Shift+드래그(PC)로 360° 회전 · 나침반 탭 = 정북</span></li>
   </ul>
   <div class="ip-sec-t">시도별 수록 현황</div>
@@ -625,6 +626,26 @@
   </div>
 </div>
 
+<!-- ─────────── 지도 위: 현재 지역 날씨 칩 + 1초 '지금 나가도 될까?' 출발 카드 (저장한 내 길이 있을 때) ─────────── -->
+<div id="gwTop" class="gw-top" hidden>
+  <button type="button" id="gwWxChip" class="gw-wx-chip" aria-label="현재 지역 날씨" hidden>
+    <span class="gwwx-ico" id="gwWxIco" aria-hidden="true"></span>
+    <span class="gwwx-txt" id="gwWxTxt"></span>
+  </button>
+  <button type="button" id="gwQuickExpand" class="gw-qc-mini" aria-label="출발 카드 펼치기" hidden>
+    <span aria-hidden="true">⏱</span><span id="gwQuickMiniTxt">출발 카드</span><span class="gw-qcm-chev" aria-hidden="true">▾</span>
+  </button>
+  <div id="gwQuickCard" class="gw-quick" hidden>
+    <button type="button" id="gwQuickGo" class="gw-qc-main" aria-label="지금 출발 안내 시작">
+      <span class="gw-qc-ico" aria-hidden="true">⏱</span>
+      <span class="gw-qc-txt" id="gwQuickTxt"></span>
+      <span class="gw-qc-wx" id="gwQuickWx" hidden></span>
+      <span class="gw-qc-go" aria-hidden="true">▶</span>
+    </button>
+    <button type="button" id="gwQuickFold" class="gw-qc-fold" aria-label="출발 카드 접기">⌃</button>
+  </div>
+</div>
+
 <!-- ─────────── 내 길: 가는 길 안내 HUD · 지도 위치 찍기 바 · 장소/길 편집 모달 ─────────── -->
 <section id="navHud" class="nav-hud" role="status" aria-live="polite" hidden>
   <div class="nh-row1">
@@ -643,6 +664,11 @@
       <span class="nh-idx" id="nhIdx">1/1</span>
       <button type="button" id="nhNextBtn" class="nh-step" aria-label="다음 신호">›</button>
     </span>
+  </div>
+  <div class="nh-row3">
+    <button type="button" id="nhVoice" class="nh-tog on" aria-pressed="true" aria-label="음성 안내 켜기·끄기"><span aria-hidden="true">🔊</span>음성</button>
+    <button type="button" id="nhVib" class="nh-tog on" aria-pressed="true" aria-label="진동 안내 켜기·끄기"><span aria-hidden="true">📳</span>진동</button>
+    <span class="nh-road" id="nhRoad">직선 추정</span>
   </div>
   <div class="nh-prog" aria-hidden="true"><i id="nhProg"></i></div>
 </section>
