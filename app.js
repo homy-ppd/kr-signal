@@ -32,8 +32,16 @@
      · 추후 업데이트할 때는 APP_VERSION 과 CHANGELOG 맨 앞 항목만 바꾸면
        이전 버전을 본 기존 사용자에게 자동으로 「업데이트 소식」이 뜬다.
      · 저장은 localStorage 뿐(DB 변경 0): kr_seen_app_ver · kr_onboarding_done · kr_onboarding_done_<uid> */
-  var APP_VERSION = '2027.01.04';
+  var APP_VERSION = '2027.01.05';
   var CHANGELOG = [
+    {
+      ver: '2027.01.05', title: '아낀 시간 리포트 · 왕큰 신호등 시계 · 확인 전 신호 미션',
+      items: [
+        { ico: '⏱️', title: '초록불에서 아낀 시간 리포트 + 한 장 공유 카드', desc: '내 길 그린 웨이브 출발 안내와 초록불 통과로 아낀 대기 시간을 이 기기에 모아 “이번 주 아낀 시간 N분 M초”로 보여 드려요. 한 장 카드 이미지로 저장하거나 공유할 수 있어요. 기록이 없을 땐 0초부터 정직하게 시작해요.', go: 'my', goLabel: 'MY 열기' },
+        { ico: '🔆', title: '왕큰 신호등 시계 — 밤·눈·비에도 한눈에', desc: '신호 상세나 길 안내 HUD의 「⏱ 크게 보기」를 누르면 화면 가득 초대형 남은 초를 보여 드려요. 화면 꺼짐 방지(Wake Lock)를 시도하고 실시간·보정됨·예시 배지를 크게 표시해요.', go: 'map', goLabel: '지도 보기' },
+        { ico: '🎯', title: '우리 동네 확인 전 신호 미니 미션', desc: '근처에 아직 확인 전인 보행신호 1곳을 골라 재면 초록 P +20 보너스와 동네 정복률 UP! 하루 1회, 같은 신호는 24시간 쿨다운이에요.', go: 'map', goLabel: '지도 보기' }
+      ]
+    },
     {
       ver: '2027.01.04', title: '초록 P 포인트 · 꾸미기 상점 · 우리 동네 정복률',
       items: [
@@ -85,7 +93,8 @@
     posProp: 'kr_pos_prop', tkRead: 'kr_tk_read',
     seenVer: 'kr_seen_app_ver', obDone: 'kr_onboarding_done', obDoneUid: 'kr_onboarding_done_',
     wnMute: 'kr_whats_new_mute',
-    walk: 'kr_walk_stats_v1', pins: 'kr_pinned_signals'
+    walk: 'kr_walk_stats_v1', pins: 'kr_pinned_signals',
+    savedTime: 'kr_saved_time_v1', mission: 'kr_mission_v1'
   };
   var VIS = { live: '#03C75A', stale: '#F59E0B', measured: '#03C75A', example: '#8B95A1', nosig: '#C4CCD4', demo: '#4E5968' };
 
@@ -1935,6 +1944,7 @@
     if (nm && !nm.hidden) nm.hidden = true;
     if (gm && !gm.hidden) gm.hidden = true;
     if (sm && !sm.hidden) { sm.hidden = true; shopUi.open = false; }
+    if ($('savedCardModal') && !$('savedCardModal').hidden) $('savedCardModal').hidden = true;
     if (GUIDE.obOpen) closeOnboarding();
     if (GUIDE.wnOpen) closeWhatsNew();
     if (assistOpen) {
@@ -2826,10 +2836,11 @@
         syncCount: (prev.anchored ? (prev.syncCount || 1) : 0) + 1,
         editorNick: currentNick(), updatedAt: new Date().toISOString()
       }, defaultCfgFor(it));
+      var wasUnconf = itemState(it) === 'example';   // 보정 전에는 아직 확인 전(예시값)이었나 — 미션 보너스 판정
       persistCfg(it, cfg);
       wz.done = { green: g, warn: w, red: r, total: total, greenMs: greenMs, redMs: redMs, totalMs: totalMs };
       wz.step = 4; wz.msg = ''; wz.msgKind = '';
-      onCfgSaved(it, cfg, '원탭 풀 사이클 측정' + (wz.tBlink ? '' : ' (점멸 건너뜀)'));
+      onCfgSaved(it, cfg, '원탭 풀 사이클 측정' + (wz.tBlink ? '' : ' (점멸 건너뜀)'), wasUnconf);
     }
     renderWizard();
     updateSheetLive(Date.now());
@@ -2864,12 +2875,13 @@
       syncCount: (prev.anchored ? (prev.syncCount || 1) : 0) + 1,
       editorNick: currentNick(), updatedAt: new Date().toISOString()
     }, defaultCfgFor(it));
+    var wasUnconf = itemState(it) === 'example';   // 보정 전에는 아직 확인 전(예시값)이었나 — 미션 보너스 판정
     persistCfg(it, cfg);
     msg.hidden = false; msg.className = 'wz-msg ok';
     msg.textContent = '저장했어요 · 주민 실측 (시작점만 맞춤 · 오차 있음) · 초록 ' + green + '초 · 빨강 ' + red + '초';
-    onCfgSaved(it, cfg, '숫자 입력 보정');
+    onCfgSaved(it, cfg, '숫자 입력 보정', wasUnconf);
   }
-  function onCfgSaved(it, cfg, note) {
+  function onCfgSaved(it, cfg, note, wasUnconfirmed) {
     if (!isLoggedIn()) { requireLoginForEdit(); return; }   // 안전망: 비로그인 저장은 반영하지 않는다
     refreshMarkerVisual(it.id);
     updateSheetLive(Date.now());
@@ -2880,7 +2892,12 @@
     var msg = note === '숫자 입력 보정' ? '저장했어요 · 시작점만 맞춤(오차 있음)' : '풀 사이클 저장 완료 · 초록 ' + cfg.green + '초 · 점멸 ' + cfg.warnSec + '초 · 빨강 ' + cfg.red + '초';
     /* 초록 P 적립: 신호 실측·보정 완료 +10 P (같은 신호 24시간 쿨다운 · 하루 100 P 상한) */
     var pr = ptsEarn('measure', (it.title || '신호') + ' 실측', { id: it.id });
-    if (pr.ok) toast(msg + ' · +' + pr.amt + ' P', null, 'pts');
+    /* 확인 전 신호 미션: 아직 확인 전(예시값)이던 신호를 처음 보정하면 미션 보너스 +20 P (하루 1회 · 같은 신호 24시간 쿨다운) */
+    var mr = missionOnMeasured(it, wasUnconfirmed);
+    if (pr.ok || (mr && mr.ok)) {
+      var gainTxt = (pr.ok ? ' · +' + pr.amt + ' P' : '') + ((mr && mr.ok) ? ' · 미션 보너스 +' + mr.amt + ' P 🎯' : '');
+      toast(msg + gainTxt, null, 'pts');
+    }
     else if (pr.reason === 'cooldown') toast(msg + ' · 이 신호는 24시간 안에 이미 포인트를 받았어요');
     else if (pr.reason === 'daily_cap') toast(msg + ' · 오늘 실측 포인트 상한(' + PTS_DAILY_CAP.measure + ' P)에 도달했어요');
     else toast(msg);
@@ -4611,14 +4628,7 @@
   var TICKET_FULL_COLS = 'ticket_no,ticket_type,description,signal_id,region,status,created_at,updated_at,admin_reply,admin_replied_at,user_reply_read_at';
   var TICKET_BASE_COLS = 'ticket_no,ticket_type,description,signal_id,region,status,created_at';
   var TICKET_TYPES = ['신호 위치·누락', '시간 오차', 'API 잠금 신호 오류', '댓글·악용 신고', '기능 건의'];
-  /* 쿠폰 교환소의 ‘동네 가게·카페 제휴·협찬 문의’ → 기존 문의/제보(support_tickets) 폼을 프리필로 연다.
-     · DB 스키마 변경 0: ticket_type 은 기존 check 제약 5종 중 '기능 건의'를 쓰고, 설명 맨 앞에 '[제휴·협찬 문의] '를 붙여 구분한다.
-     · 자동 제출 0: 폼만 채워 열고, 사용자가 ‘접수하기’를 눌러야 접수된다. */
-  var PARTNER_TICKET_PREFIX = '[제휴·협찬 문의] ';
-  var PARTNER_TICKET_TYPE = '기능 건의';
   var TICKET_DESC_PLACEHOLDER = '예: 이 교차로 신호등이 지도에 없어요';
-  var ticketPartnerMode = false;   // 지금 열린 문의 폼이 제휴·협찬 문의 프리필인지
-  var partnerAfterLogin = false;   // 로그인 모달 게이트를 거친 뒤 로그인에 성공하면 문의 폼을 이어서 연다
   var TICKET_STATUS = {
     open: { cls: 'open', label: '접수' },
     in_review: { cls: 'review', label: '처리 중' },
@@ -5232,7 +5242,8 @@
   function syncModalClass() {
     var nm = $('noticeModal');
     var sm = $('shopModal');
-    var any = !$('loginModal').hidden || !$('profileModal').hidden || !!(nm && !nm.hidden) || !!($('gwModal') && !$('gwModal').hidden) || !!(sm && !sm.hidden) || GUIDE.obOpen || GUIDE.wnOpen;
+    var scm = $('savedCardModal');
+    var any = !$('loginModal').hidden || !$('profileModal').hidden || !!(nm && !nm.hidden) || !!($('gwModal') && !$('gwModal').hidden) || !!(sm && !sm.hidden) || !!(scm && !scm.hidden) || GUIDE.obOpen || GUIDE.wnOpen;
     document.body.classList.toggle('modal-open', any);
   }
   function openProfile() {
@@ -5787,6 +5798,7 @@
     setText($('myFavN2'), String(Object.keys(favs).length));
     renderPointsCard();
     renderWalkReport();
+    renderSavedReport();
     renderPinsCard();
     renderMyTickets();
     if (sb && auth.user) loadMyTickets(false);
@@ -7816,8 +7828,6 @@
   }
 
   function openTicketForm(prefill, descText) {
-    ticketPartnerMode = false;
-    partnerAfterLogin = false;
     $('assistTicket').hidden = false;
     $('asTicketMsg').hidden = true;
     setText($('asTicketTitle'), '오류·수정 문의');
@@ -7827,33 +7837,7 @@
     if (prefill) $('asTicketType').value = prefill;
     $('asTicketDesc').placeholder = TICKET_DESC_PLACEHOLDER;
     if (descText != null) $('asTicketDesc').value = String(descText).slice(0, 120);
-    else if ($('asTicketDesc').value.indexOf(PARTNER_TICKET_PREFIX.trim()) === 0) $('asTicketDesc').value = '';   // 제휴·협찬 문의 프리필이 남아 있으면 지운다
     $('asTicketDesc').focus();
-  }
-  /* 쿠폰 교환소 → ‘제휴·협찬 문의 남기기’
-     · 비로그인 접수는 기기에만 남아 운영자에게 전달되지 않으므로 기존 로그인 모달 게이트(requireLoginForEdit)를 쓴다.
-     · 로그인에 성공하면 닫혀 버리지 않고 제휴·협찬 문의 폼을 이어서 열어 준다. */
-  function openPartnerInquiry() {
-    if (!requireLoginForEdit('제휴·협찬 문의는 로그인 후 접수할 수 있어요')) { partnerAfterLogin = true; return; }
-    openPartnerTicketForm();
-  }
-  function openPartnerTicketForm() {
-    openAssist();
-    var f = $('assistTicket'); if (!f) return;
-    ticketPartnerMode = true;
-    partnerAfterLogin = false;
-    f.hidden = false;
-    $('asTicketMsg').hidden = true;
-    setText($('asTicketTitle'), '제휴·협찬 문의');
-    $('asTicketCtx').textContent = '대상: 동네 가게·카페 제휴·협찬 문의 (특정 신호와 무관)';
-    $('asTicketType').value = PARTNER_TICKET_TYPE;
-    var desc = $('asTicketDesc');
-    desc.value = PARTNER_TICKET_PREFIX;
-    desc.placeholder = '동네·가게 이름과 협찬·제휴 내용을 적어 주세요 (전화번호·이메일은 적지 않아요)';
-    desc.focus();
-    try { desc.setSelectionRange(desc.value.length, desc.value.length); } catch (e) {}
-    if (f.scrollIntoView) { try { f.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
-    toast('제휴·협찬 문의 폼을 채워 두었어요 · 내용을 확인하고 접수하기를 눌러 주세요');
   }
   var ticketBusy = false;
   function finishTicket(t, outcome, err) {
@@ -7879,7 +7863,6 @@
     $('assistTicket').hidden = true;
     $('asTicketDesc').value = '';
     $('asTicketMsg').hidden = true;
-    ticketPartnerMode = false;
     var card = ce('div', 'ticket-card');
     var tcTop = ce('div', 'tc-head');
     tcTop.appendChild(ce('b', '', t.no));
@@ -7904,16 +7887,10 @@
   }
   function submitTicket(e) {
     if (e && e.preventDefault) e.preventDefault();
-    /* 제휴·협찬 문의는 유형을 기존 5종 중 '기능 건의'로 고정한다(DB check 제약 그대로 · 스키마 변경 0) */
-    var type = ticketPartnerMode ? PARTNER_TICKET_TYPE : $('asTicketType').value;
+    var type = $('asTicketType').value;
     var desc = $('asTicketDesc').value.trim();
     var msg = $('asTicketMsg');
     if (desc.length < 3) { msg.hidden = false; msg.textContent = '설명을 세 글자 이상 적어 주세요.'; return; }
-    if (ticketPartnerMode) {
-      var pTag = PARTNER_TICKET_PREFIX.trim();
-      if (desc.indexOf(pTag) !== 0) { msg.hidden = false; msg.textContent = pTag + ' 표시는 그대로 두고 뒤에 내용을 적어 주세요.'; return; }
-      if (desc.slice(pTag.length).trim().length < 5) { msg.hidden = false; msg.textContent = '가게 이름·동네와 원하는 협찬·제휴 내용을 5자 이상 적어 주세요.'; return; }
-    }
     var chk = moderateText(desc, { maxLen: 120 });
     if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { msg.hidden = false; msg.textContent = chk.reason; return; }
     if (ticketBusy) return;
@@ -7922,8 +7899,8 @@
     var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     for (var i = 0; i < 4; i++) rand += chars.charAt(Math.floor(Math.random() * chars.length));
     var no = 'KR-' + fmtDateYmd(now) + '-' + rand;
-    var it = (!ticketPartnerMode && selectedId) ? itemById[selectedId] : null;
-    var r = !ticketPartnerMode ? (it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null)) : null;
+    var it = selectedId ? itemById[selectedId] : null;
+    var r = it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null);
     var t = {
       no: no, type: type, desc: desc, signalId: it ? it.id : '', region: r ? r.label.replace(' (실시간 데모)', '') : '',
       createdAt: now.toISOString(), status: '접수(로컬)'
@@ -8306,7 +8283,6 @@
   }
   function closeLoginModal() {
     loginSeq++;
-    partnerAfterLogin = false;
     var m = $('loginModal');
     if (m) m.hidden = true;
     loginBusy = false;
@@ -8355,14 +8331,12 @@
       if (session && session.user) {
         setCloudUser(session.user);
         if (seq !== loginSeq) return;
-        var resumePartner = partnerAfterLogin;   // 제휴·협찬 문의 게이트를 거쳤다면 로그인 후 그 폼을 이어서 연다
         closeLoginModal();
         if (guideMaybeAccountOnboarding(session.user, 420)) {
           toast(loginMode === 'up' ? '회원가입 완료 · 이메일은 비공개예요' : '로그인했어요 · 이메일은 비공개예요');
           return;
         }
         toast('로그인했어요 · 이메일은 비공개예요');
-        if (resumePartner) { openPartnerTicketForm(); return; }
         openProfile();
       } else {
         if (seq !== loginSeq) return;
@@ -8412,6 +8386,7 @@
     if (except !== 'onboard') closeOnboarding();
     if (except !== 'whatsnew') closeWhatsNew();
     if (except !== 'shop') closeShopModal();
+    if (except !== 'savedcard') closeSavedCardModal();
     if (except !== 'ticket' && except !== 'assist') { /* noop */ }
   }
   function setInfoPop(open) {
@@ -8472,6 +8447,7 @@
     alertTick(now);
     pinTick(now);
     gwTick(now);
+    bigClockTick(now);
     if (LIVE.enabled) liveStaleSweep(now);
     updateAssistCtxTick(now);
   }
@@ -8822,7 +8798,7 @@
     });
     $('assistForm').addEventListener('submit', sendAssistantInput);
     $('assistTicket').addEventListener('submit', submitTicket);
-    $('asTicketCancel').addEventListener('click', function () { $('assistTicket').hidden = true; ticketPartnerMode = false; partnerAfterLogin = false; });
+    $('asTicketCancel').addEventListener('click', function () { $('assistTicket').hidden = true; });
 
     // 시트
     $('shShare').addEventListener('click', shareSelected);
@@ -8832,6 +8808,23 @@
     $('shPin').addEventListener('click', function () { if (selectedId) togglePin(selectedId); });
     $('shRepTime').addEventListener('click', function () { openReportPrefill('time'); });
     $('shRepNone').addEventListener('click', function () { openReportPrefill('none'); });
+    /* 왕큰 신호등 시계 · 아낀 시간 공유 카드 · 확인 전 신호 미션 */
+    $('shBigClock').addEventListener('click', function () { bigClockOpen('detail'); });
+    $('nhBig').addEventListener('click', function () { bigClockOpen('nav'); });
+    $('bcClose').addEventListener('click', function (e) { e.stopPropagation(); bigClockClose(); });
+    $('bcTapZone').addEventListener('click', function () { bigClockClose(); });
+    document.addEventListener('keydown', function (e) { if (e && (e.key === 'Escape' || e.keyCode === 27) && BIG.open) bigClockClose(); });
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && BIG.open && !BIG.wake) bigClockWakeAcquire(); });
+    $('mySavedPreview').addEventListener('click', function () { openSavedCardModal(); });
+    $('mySavedShare').addEventListener('click', function () { openSavedCardModal(); savedCardShare(); });
+    $('scmClose').addEventListener('click', closeSavedCardModal);
+    $('scmBackdrop').addEventListener('click', closeSavedCardModal);
+    $('scmSave').addEventListener('click', function () {
+      var ok = savedCardDownload();
+      toast(ok ? '카드 이미지를 저장했어요 · 갤러리·다운로드에서 확인해 보세요' : '이 브라우저에서는 자동 저장이 막혀 있어요 · 카드를 길게 눌러 저장해 주세요', null, ok ? 'pts' : 'info');
+    });
+    $('scmShare').addEventListener('click', savedCardShare);
+    $('missionGo').addEventListener('click', function () { openMissionTarget(); });
     $('myWalkGo').addEventListener('click', function () { gwOpenTripsSheet(); });
     $('shPosBtn').addEventListener('click', openPosPropose);
     $('posCancel').addEventListener('click', function () { closePosPropose(false); toast('위치 제안을 취소했어요'); });
@@ -9014,6 +9007,7 @@
       skip['kr_gw_pace'] = 1; skip['kr_gw_sound'] = 1; skip['kr_gw_notify'] = 1; skip['kr_gw_wxpace'] = 1;
       skip['kr_gw_voice'] = 1; skip['kr_gw_vib'] = 1; skip['kr_gw_quick'] = 1; skip['kr_gw_last'] = 1; skip['kr_gw_ai'] = 1; skip['kr_gw_wx'] = 1;
       skip['kr_walk_stats_v1'] = 1; skip['kr_pinned_signals'] = 1; skip['kr_whats_new_mute'] = 1;
+      skip['kr_saved_time_v1'] = 1; skip['kr_mission_v1'] = 1;
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
         if (!k || k.indexOf('kr_') !== 0) continue;
@@ -9396,7 +9390,7 @@
      · 꾸미기 상점: 돈 0원 디지털 아이템(스킨·배경·칭호) — 구매·장착 상태도 이 기기에만 저장한다.
      · 쿠폰 교환소는 제휴 준비 중 안내만 한다(가짜 쿠폰 금지). 추후 서버 동기화·제휴 쿠폰으로 확장하기 쉽게 분리해 둔다. */
   var PTS_LS = 'kr_points_v1';
-  var PTS_MEASURE_AMT = 10, PTS_COMMENT_AMT = 5, PTS_TRIP_AMT = 10, PTS_STREAK3_AMT = 20, PTS_STREAK7_AMT = 50;
+  var PTS_MEASURE_AMT = 10, PTS_COMMENT_AMT = 5, PTS_TRIP_AMT = 10, PTS_STREAK3_AMT = 20, PTS_STREAK7_AMT = 50, PTS_MISSION_AMT = 20;
   var PTS_DAILY_CAP = { measure: 100, comment: 25 };
   var PTS_MEASURE_CD_MS = 24 * 60 * 60 * 1000;
   var PTS_LEDGER_SHOW = 10, PTS_LEDGER_MAX = 60;
@@ -9437,6 +9431,7 @@
     if (!p.owned || typeof p.owned !== 'object' || Array.isArray(p.owned)) p.owned = {};
     if (!p.equipped || typeof p.equipped !== 'object' || Array.isArray(p.equipped)) p.equipped = {};
     if (!p.milestones || typeof p.milestones !== 'object' || Array.isArray(p.milestones)) p.milestones = {};
+    if (!p.missionCd || typeof p.missionCd !== 'object' || Array.isArray(p.missionCd)) p.missionCd = {};
     var today = ptsToday();
     if (p.day !== today) { p.day = today; p.dayEarn = {}; }   // 날짜가 바뀌면 하루 상한만 새로 센다(24시간 쿨다운은 유지)
     ['skin', 'bg', 'title'].forEach(function (cat) {
@@ -9495,6 +9490,21 @@
     } else if (kind === 'streak7') {
       if (p.milestones.m7) return { ok: false, reason: 'already', amt: 0, balance: p.balance };
       p.milestones.m7 = p.day; amt = PTS_STREAK7_AMT;
+    } else if (kind === 'mission') {
+      /* 확인 전 신호 미니 미션 보너스 +20 P — 하루 1회 상한 · 같은 신호 24시간 쿨다운 */
+      if (p.missionDay === p.day) return { ok: false, reason: 'daily_once', amt: 0, msg: '오늘 확인 전 신호 미션 보너스는 이미 받았어요', balance: p.balance };
+      var mid = opts.id ? String(opts.id) : '';
+      if (mid && p.missionCd[mid] && (now - p.missionCd[mid]) < PTS_MEASURE_CD_MS) {
+        return { ok: false, reason: 'cooldown', amt: 0, msg: '이 신호는 24시간 안에 이미 미션 보너스를 받았어요', balance: p.balance };
+      }
+      amt = PTS_MISSION_AMT;
+      p.missionDay = p.day;
+      p.dayEarn.mission = Math.max(0, Math.round(+p.dayEarn.mission || 0)) + amt;
+      if (mid) {
+        p.missionCd[mid] = now;
+        var mk = Object.keys(p.missionCd);
+        if (mk.length > 200) { mk.sort(function (a, b) { return p.missionCd[a] - p.missionCd[b]; }); for (var mi = 0; mi < mk.length - 200; mi++) delete p.missionCd[mk[mi]]; }
+      }
     } else return { ok: false, reason: 'unknown', amt: 0, balance: p.balance };
     ptsAdd(p, amt, kind, label, opts.id);
     ptsSave(p);
@@ -9577,8 +9587,9 @@
     setText($('myPtsBal'), fmtN(p.balance));
     var mEarn = Math.max(0, Math.round(+p.dayEarn.measure || 0));
     var cEarn = Math.max(0, Math.round(+p.dayEarn.comment || 0));
+    var msEarn = Math.max(0, Math.round(+p.dayEarn.mission || 0));
     var tEarn = (p.tripDay === p.day) ? PTS_TRIP_AMT : 0;
-    setText($('myPtsSub'), '오늘 +' + fmtN(mEarn + cEarn + tEarn) + ' P · 실측 ' + fmtN(mEarn) + '/' + PTS_DAILY_CAP.measure + ' · 제보 ' + fmtN(cEarn) + '/' + PTS_DAILY_CAP.comment);
+    setText($('myPtsSub'), '오늘 +' + fmtN(mEarn + cEarn + msEarn + tEarn) + ' P · 실측 ' + fmtN(mEarn) + '/' + PTS_DAILY_CAP.measure + ' · 제보 ' + fmtN(cEarn) + '/' + PTS_DAILY_CAP.comment + (msEarn > 0 ? ' · 미션 +' + fmtN(msEarn) : ''));
     setText($('myPtsEquipped'), '장착 중 · ' + eq.skin.ico + ' ' + eq.skin.name + ' · ' + eq.bg.ico + ' ' + eq.bg.name + ' · ' + eq.title.ico + ' ' + eq.title.name);
     var box = $('myPtsLedger'); if (!box) return;
     clearNode(box);
@@ -9699,29 +9710,6 @@
     go.addEventListener('click', function () { setShopTab('items'); });
     box.appendChild(go);
     body.appendChild(box);
-
-    /* 동네 가게·카페 제휴·협찬 문의 — 가짜 쿠폰·허위 오픈 일정·개인 연락처 없이 솔직하게 안내하고,
-       기존 문의·제보(support_tickets) 폼을 ‘[제휴·협찬 문의]’ 프리필로 연결한다(자동 제출 없음). */
-    var pt = ce('section', 'sp-partner');
-    pt.id = 'shopPartnerCard';
-    pt.setAttribute('aria-labelledby', 'shopPartnerTitle');
-    pt.appendChild(ce('span', 'sp-partner-badge', '🤝 동네 가게 · 카페 제휴'));
-    var ptH = ce('h3', '', '동네 가게·카페 제휴·협찬 문의');
-    ptH.id = 'shopPartnerTitle';
-    pt.appendChild(ptH);
-    pt.appendChild(ce('p', '', '돈 대신 지역 카페·가게 할인 쿠폰 등 합법 협찬·제휴를 준비 중이에요. (미성년 운영자 서비스로, 정식 제휴 계약·정산은 보호자 확인 후 진행합니다.)'));
-    var ptUl = ce('ul', '');
-    ['아직 확정된 제휴처·쿠폰은 없어요 — 문의를 남겨도 쿠폰이 바로 생기지는 않아요',
-      '확정된 제휴가 생기면 앱 안에서 가장 먼저 알려 드려요',
-      '이메일·전화번호는 받지 않아요 — 답장은 앱 안 ‘내 문의’에서 확인해요'].forEach(function (t) { ptUl.appendChild(ce('li', '', t)); });
-    pt.appendChild(ptUl);
-    pt.appendChild(ce('div', 'sp-partner-note', '🔒 문의는 로그인 후 접수되고, 운영진이 확인해 ‘내 문의’로 답장해요. 가게 이름·동네와 원하는 협찬·제휴 내용만 적어 주세요.'));
-    var ptBtn = ce('button', 'mp-btn primary', '제휴·협찬 문의 남기기');
-    ptBtn.type = 'button';
-    ptBtn.id = 'shopCouponPartnerGo';
-    ptBtn.addEventListener('click', function () { openPartnerInquiry(); });
-    pt.appendChild(ptBtn);
-    body.appendChild(pt);
   }
 
   /* ── 우리 동네 정복률: 지금 지도에 불러온 시군구 샤드의 신호(보행신호 대상) 중 실측·실시간으로 확인된 비율 ── */
@@ -9780,6 +9768,7 @@
       card.setAttribute('data-code', c.primary || '');
       card.setAttribute('data-pct', '');
     }
+    updateMissionCard();   // 정복률과 같은 샤드·좌표 기준으로 오늘의 확인 전 신호 미션 카드를 갱신
   }
   /* 정복률 게이지를 누르면 안내 + 측정 탭 유도 */
   function openConquestMeasure() {
@@ -9884,6 +9873,344 @@
     setText($('myWalkPassed'), fmtN(s.todayPassed) + '회');
     var empty = s.activity === 0;
     var em = $('myWalkEmpty'); if (em) em.hidden = !empty;
+  }
+
+  /* ─────────── 신호등에서 아낀 시간 (kr_saved_time_v1 · 100% localStorage · 지어낸 숫자 0) ───────────
+     · ① 그린 웨이브 출발 안내(guide): 안내를 보지 않고 지금 출발했을 때보다 줄인 대기 — 실제 신호 예측값의 차이(초)
+       ② 초록불 맞춤 통과(pass): 안내 중 초록불로 통과한 신호 1곳 = 그 신호 빨강 길이의 절반(평균 대기)을 아낀 것으로 추정
+     · 기록이 없으면 0초(가짜 기본값 없음) → “첫 길 안내 후 자동 계산돼요”.
+     · 서버로 아무것도 보내지 않는다(DB 변경 0) · 집 좌표·실명·닉네임 없음. */
+  var SAVED_LS = 'kr_saved_time_v1';
+  var savedCardState = { canvas: null };
+  function savedTimeLoad() {
+    var o = readJson(SAVED_LS, null);
+    if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
+    if (!o.byDay || typeof o.byDay !== 'object' || Array.isArray(o.byDay)) o.byDay = {};
+    return o;
+  }
+  function savedTimeSave(o) { writeJson(SAVED_LS, o); }
+  function savedDayRec(o, k) {
+    var r = o.byDay[k];
+    if (!r || typeof r !== 'object') { r = {}; o.byDay[k] = r; }
+    r.sec = Math.max(0, Math.round(+r.sec || 0));
+    r.guideSec = Math.max(0, Math.round(+r.guideSec || 0));
+    r.passSec = Math.max(0, Math.round(+r.passSec || 0));
+    r.guide = Math.max(0, Math.round(+r.guide || 0));
+    r.pass = Math.max(0, Math.round(+r.pass || 0));
+    return r;
+  }
+  /* 아낀 시간 누적: kind 'guide'(출발 안내) | 'pass'(초록불 통과 추정) */
+  function savedTimeAdd(sec, kind) {
+    sec = Math.round(+sec || 0);
+    if (!(sec > 0)) return 0;
+    var o = savedTimeLoad(), r = savedDayRec(o, walkTodayKey());
+    r.sec += sec;
+    if (kind === 'pass') { r.pass += 1; r.passSec += sec; }
+    else { r.guide += 1; r.guideSec += sec; }
+    savedTimeSave(o);
+    savedRefreshUI();
+    return sec;
+  }
+  /* 초록불 통과 1곳의 아낀 대기 추정 = 그 신호 빨강 길이의 절반(평균 대기) */
+  function savedPassEstimate(it) {
+    try {
+      var c = getCfg(it);
+      return Math.max(1, Math.round((+c.red || 0) / 2));
+    } catch (e) { return 0; }
+  }
+  function savedTimeSummary() {
+    var o = savedTimeLoad(), ws = walkWeekStartKey(), tk = walkTodayKey();
+    var weekSec = 0, weekGuide = 0, weekPass = 0, totalSec = 0, days = 0;
+    Object.keys(o.byDay).forEach(function (k) {
+      var r = o.byDay[k] || {}, s = Math.max(0, Math.round(+r.sec || 0));
+      totalSec += s; if (s > 0) days++;
+      if (k >= ws) { weekSec += s; weekGuide += Math.max(0, Math.round(+r.guide || 0)); weekPass += Math.max(0, Math.round(+r.pass || 0)); }
+    });
+    var t = o.byDay[tk] || {};
+    return {
+      weekSec: weekSec, weekGuide: weekGuide, weekPass: weekPass, totalSec: totalSec, days: days,
+      todaySec: Math.max(0, Math.round(+t.sec || 0)), has: weekSec > 0 || totalSec > 0,
+      weekStart: ws, today: tk
+    };
+  }
+  /* 'N분 M초' (60초 미만은 'M초', 0은 '0초') */
+  function savedFmt(sec) {
+    sec = Math.max(0, Math.round(+sec || 0));
+    if (sec < 60) return sec + '초';
+    var m = Math.floor(sec / 60), s = sec % 60;
+    if (m >= 60) { var h = Math.floor(m / 60); m = m % 60; return h + '시간 ' + (m ? m + '분 ' : '') + (s ? s + '초' : ''); }
+    return m + '분 ' + s + '초';
+  }
+  function savedWeekRangeText() {
+    var s = savedTimeSummary();
+    var p = String(s.weekStart || '').split('-');
+    var start = (p.length === 3) ? new Date(+p[0], +p[1] - 1, +p[2]) : new Date();
+    var end = new Date(start.getTime()); end.setDate(end.getDate() + 6);
+    function f(d) { return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()); }
+    return f(start) + ' ~ ' + f(end);
+  }
+  function renderSavedReport() {
+    if (!$('mySavedCard')) return;
+    var s = savedTimeSummary();
+    setText($('mySavedWeek'), s.has ? savedFmt(s.weekSec) : '0초');
+    setText($('mySavedSub'), s.has
+      ? ('오늘 ' + savedFmt(s.todaySec) + ' · 출발 안내 ' + fmtN(s.weekGuide) + '번 · 초록 통과 ' + fmtN(s.weekPass) + '회')
+      : '첫 길 안내 후 자동 계산돼요');
+    var empty = $('mySavedEmpty'); if (empty) empty.hidden = s.has;
+    var acts = $('mySavedActs'); if (acts) acts.hidden = !s.has;
+    var card = $('mySavedCard'); if (card) card.setAttribute('data-has', s.has ? '1' : '0');
+  }
+  function savedRefreshUI() { renderSavedReport(); }
+
+  /* ── 아낀 시간 한 장 공유 카드 (canvas 1080×1350 → PNG · Web Share API · 개인정보 0) ── */
+  function savedCardDraw(cv) {
+    var W = 1080, H = 1350;
+    cv.width = W; cv.height = H;
+    var g = cv.getContext('2d');
+    if (!g) return cv;
+    var s = savedTimeSummary();
+    var fam = '"Pretendard","Apple SD Gothic Neo","Noto Sans KR","Noto Sans CJK KR","Malgun Gothic",sans-serif';
+    function rr(x, y, w, h, r) {
+      g.beginPath();
+      g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+      g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+      g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+    }
+    function font(w, size) { g.font = w + ' ' + size + 'px ' + fam; }
+    var bg = g.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#04140E'); bg.addColorStop(.55, '#06281B'); bg.addColorStop(1, '#0A3A25');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    var gl = g.createRadialGradient(W * .5, H * .45, 30, W * .5, H * .45, 640);
+    gl.addColorStop(0, 'rgba(43,245,143,.28)'); gl.addColorStop(1, 'rgba(43,245,143,0)');
+    g.fillStyle = gl; g.fillRect(0, 0, W, H);
+    /* 장식: 신호등 3등 (초록만 켜짐) */
+    rr(W - 158, 86, 88, 232, 44); g.fillStyle = 'rgba(255,255,255,.07)'; g.fill();
+    g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = 3; g.stroke();
+    g.beginPath(); g.arc(W - 114, 132, 22, 0, Math.PI * 2); g.fillStyle = 'rgba(255,92,92,.22)'; g.fill();
+    g.beginPath(); g.arc(W - 114, 202, 22, 0, Math.PI * 2); g.fillStyle = 'rgba(255,176,32,.22)'; g.fill();
+    var gn = g.createRadialGradient(W - 114, 272, 2, W - 114, 272, 34);
+    gn.addColorStop(0, '#B9FFDA'); gn.addColorStop(.55, '#2BF58F'); gn.addColorStop(1, 'rgba(43,245,143,0)');
+    g.beginPath(); g.arc(W - 114, 272, 34, 0, Math.PI * 2); g.fillStyle = gn; g.fill();
+    g.beginPath(); g.arc(W - 114, 272, 22, 0, Math.PI * 2); g.fillStyle = '#2BF58F'; g.fill();
+    /* 상단 브랜드 */
+    g.beginPath(); g.arc(96, 118, 15, 0, Math.PI * 2); g.fillStyle = '#2BF58F'; g.fill();
+    font('800', 38); g.fillStyle = '#E9FBF1'; g.textBaseline = 'middle'; g.textAlign = 'left';
+    g.fillText('초록불 지도', 126, 120);
+    font('700', 28); g.fillStyle = 'rgba(159,223,193,.9)'; g.textAlign = 'right';
+    g.fillText('이번 주 아낀 시간', W - 192, 120);
+    /* 라벨 */
+    font('700', 44); g.fillStyle = '#9FDFC1'; g.textAlign = 'left';
+    g.fillText('초록불에 딱 맞춰 건넌 시간', 84, 372);
+    /* 초대형 숫자 */
+    var big = savedFmt(s.weekSec);
+    var size = 196;
+    do { font('900', size); if (g.measureText(big).width <= 912) break; size -= 8; } while (size > 72);
+    g.fillStyle = '#FFFFFF'; g.textBaseline = 'alphabetic';
+    g.fillText(big, 76, 590);
+    /* 구분선 */
+    g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(84, 660, W - 168, 3);
+    /* 통계 3칸 */
+    var stats = [
+      ['출발 안내', fmtN(s.weekGuide) + '번'],
+      ['초록불 통과', fmtN(s.weekPass) + '회'],
+      ['오늘', savedFmt(s.todaySec)]
+    ];
+    var colW = (W - 168) / 3;
+    stats.forEach(function (st, i) {
+      var x = 84 + colW * i;
+      font('800', i === 2 ? 54 : 62); g.fillStyle = '#E9FBF1'; g.textAlign = 'left';
+      g.fillText(st[1], x, 786);
+      font('600', 30); g.fillStyle = 'rgba(159,223,193,.9)';
+      g.fillText(st[0], x, 838);
+    });
+    /* 장식: 횡단보도 띠 (빈 공간을 채우는 은은한 도로 모티프) */
+    g.fillStyle = 'rgba(255,255,255,.045)'; g.fillRect(0, 892, W, 84);
+    g.fillStyle = 'rgba(255,255,255,.10)';
+    for (var bi = 0; bi < 7; bi++) g.fillRect(96 + bi * 132, 904, 62, 60);
+    /* 하단 */
+    rr(84, 1010, W - 168, 2, 1); g.fillStyle = 'rgba(255,255,255,.1)'; g.fill();
+    font('700', 34); g.fillStyle = '#E9FBF1'; g.textAlign = 'left';
+    g.fillText('그린 웨이브 출발 안내 · 초록불 맞춤 통과로 아낀 대기', 84, 1096);
+    font('500', 28); g.fillStyle = 'rgba(159,223,193,.78)';
+    g.fillText('실제 신호 주기 예측값 기반 추정 · 이 기기 기록만', 84, 1152);
+    g.fillText(savedWeekRangeText(), 84, 1204);
+    font('700', 30); g.fillStyle = '#2BF58F'; g.textAlign = 'right';
+    g.fillText('전국 보행신호 지도', W - 84, 1236);
+    return cv;
+  }
+  function savedCardEnsureCanvas() {
+    var cv = document.createElement('canvas');
+    savedCardDraw(cv);
+    savedCardState.canvas = cv;
+    return cv;
+  }
+  function savedCardFileName() {
+    var s = savedTimeSummary();
+    return '초록불지도-아낀시간-' + String(s.weekStart || walkTodayKey()).replace(/-/g, '') + '.png';
+  }
+  function savedCardDownload() {
+    var cv = savedCardState.canvas || savedCardEnsureCanvas();
+    try {
+      var a = document.createElement('a');
+      a.href = cv.toDataURL('image/png');
+      a.download = savedCardFileName();
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { try { if (a.parentNode) a.parentNode.removeChild(a); } catch (e) {} }, 80);
+      return true;
+    } catch (e) { return false; }
+  }
+  function openSavedCardModal() {
+    var m = $('savedCardModal'); if (!m) return false;
+    closeTransient('savedcard');
+    var cv = savedCardEnsureCanvas();
+    var img = $('scmImg');
+    try { if (img) img.src = cv.toDataURL('image/png'); } catch (e) {}
+    var s = savedTimeSummary();
+    setText($('scmSub'), s.has
+      ? ('이번 주 ' + savedFmt(s.weekSec) + ' · 출발 안내 ' + fmtN(s.weekGuide) + '번 · 초록 통과 ' + fmtN(s.weekPass) + '회')
+      : '아직 기록이 없어요 · 첫 길 안내 후 자동 계산돼요');
+    var canShare = !!(typeof navigator !== 'undefined' && navigator.share && typeof File !== 'undefined' && typeof Blob !== 'undefined');
+    setText($('scmNote'), canShare
+      ? '공유를 누르면 카드 이미지를 바로 보낼 수 있어요 · 위치·닉네임 같은 개인정보는 담기지 않아요.'
+      : '이 브라우저는 바로 공유가 안 될 수 있어요 · 이미지를 저장한 뒤 갤러리·메신저에서 공유해 주세요. 위치·닉네임 같은 개인정보는 담기지 않아요.');
+    m.hidden = false;
+    syncModalClass();
+    return true;
+  }
+  function closeSavedCardModal() {
+    var m = $('savedCardModal'); if (!m || m.hidden) return;
+    m.hidden = true;
+    syncModalClass();
+  }
+  function savedCardShare() {
+    var cv = savedCardState.canvas || savedCardEnsureCanvas();
+    var s = savedTimeSummary();
+    var name = savedCardFileName();
+    var note = $('scmNote');
+    var canShare = !!(typeof navigator !== 'undefined' && navigator.share && cv.toBlob);
+    function fallback(msg) {
+      var ok = savedCardDownload();
+      if (note) note.textContent = msg + ' · ' + (ok ? '대신 카드 이미지를 이 기기에 저장했어요. 갤러리·메신저에서 공유해 주세요.' : '카드를 길게 눌러 이미지로 저장한 뒤 공유해 주세요.');
+      toast(ok ? '이 브라우저는 바로 공유가 안 돼요 · 대신 이미지를 저장했어요' : '공유를 지원하지 않아요 · 이미지를 저장한 뒤 공유해 주세요', null, 'info');
+      return false;
+    }
+    if (!canShare) return fallback('이 브라우저는 공유 기능을 지원하지 않아요');
+    cv.toBlob(function (blob) {
+      if (!blob) return fallback('카드 이미지를 만들지 못했어요');
+      var file = null;
+      try { file = new File([blob], name, { type: 'image/png' }); } catch (e) { file = null; }
+      var data = { title: '초록불 지도 · 이번 주 아낀 시간', text: '이번 주 초록불에서 ' + savedFmt(s.weekSec) + ' 아꼈어요 · 초록불 지도' };
+      var withFile = false;
+      if (file) {
+        try { withFile = !navigator.canShare || navigator.canShare({ files: [file] }); } catch (e) { withFile = false; }
+      }
+      if (file && withFile) data.files = [file];
+      else if (file) return fallback('이 기기는 이미지 파일 공유를 지원하지 않아요');
+      try {
+        Promise.resolve(navigator.share(data)).then(function () {
+          if (note) note.textContent = '공유했어요 · 위치·닉네임 같은 개인정보는 담기지 않았어요';
+        }).catch(function (err) {
+          if (err && err.name === 'AbortError') return;
+          fallback('공유를 열지 못했어요');
+        });
+      } catch (e) { fallback('공유를 열지 못했어요'); }
+    });
+  }
+
+  /* ─────────── 우리 동네 ‘확인 전 신호’ 미니 미션 (kr_mission_v1 · 초록 P +20 P 하루 1회) ───────────
+     · 근처 로드된 샤드에서 아직 확인 전(예시값 — 실측·실시간 아님)인 보행신호 1곳을 오늘의 미션으로 고른다.
+     · 그 신호를 실제로 보정 완료하면 kr_points_v1 에 미션 보너스 +20 P(하루 1회 · 같은 신호 24시간 쿨다운).
+     · 이미 오늘 완료했으면 완료 ✓ 로 보여 주고, 근처에 확인 전 신호가 없으면 카드를 숨긴다. */
+  var MISSION_REWARD = PTS_MISSION_AMT;
+  function missionLoad() {
+    var o = readJson(LS.mission, null);
+    if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
+    return o;
+  }
+  function missionSave(o) { writeJson(LS.mission, o); }
+  function missionCandidates() {
+    var codes = [];
+    desiredCodes.forEach(function (c) { if (shardCache.has(c)) codes.push(c); });
+    if (focusCode && shardCache.has(focusCode) && codes.indexOf(focusCode) < 0) codes.push(focusCode);
+    var out = [], seen = {};
+    codes.forEach(function (code) {
+      var sh = shardCache.get(code); if (!sh || !sh.items) return;
+      for (var i = 0; i < sh.items.length; i++) {
+        var it = sh.items[i];
+        if (seen[it.id]) continue;
+        if (it.locked || !it.timer) continue;          // 보행신호 대상(실측 가능)만
+        if (itemState(it) !== 'example') continue;      // 이미 실측·실시간으로 확인된 신호는 제외
+        seen[it.id] = 1;
+        out.push(it);
+      }
+    });
+    return out;
+  }
+  function missionPick() {
+    var m = missionLoad(), tk = walkTodayKey();
+    if (m.day !== tk) { m = { day: tk, targetId: '', done: false, doneAt: 0 }; missionSave(m); }
+    if (m.done) {
+      var td = m.targetId ? (itemById[m.targetId] || null) : null;
+      return { state: 'done', it: td, m: m };
+    }
+    var cur = m.targetId ? (itemById[m.targetId] || null) : null;
+    if (cur && cur.timer && !cur.locked && itemState(cur) === 'example') return { state: 'open', it: cur, m: m };
+    var cands = missionCandidates();
+    if (!cands.length) return { state: 'none', it: null, m: m };
+    var ref = originInfo();
+    var best = null, bd = Infinity;
+    for (var i = 0; i < cands.length; i++) {
+      var d = ref ? haversine(ref.lat, ref.lon, cands[i].lat, cands[i].lon) : i;
+      if (d < bd) { bd = d; best = cands[i]; }
+    }
+    m.targetId = best.id; m.done = false; m.doneAt = 0; missionSave(m);
+    return { state: 'open', it: best, m: m };
+  }
+  function updateMissionCard() {
+    var card = $('missionCard'); if (!card) return;
+    var res = missionPick();
+    if (res.state === 'none') { card.hidden = true; card.setAttribute('data-state', 'none'); return; }
+    card.hidden = false;
+    var done = res.state === 'done', it = res.it;
+    card.setAttribute('data-state', done ? 'done' : 'open');
+    card.setAttribute('data-id', it ? it.id : '');
+    var name = it ? (it.title || '횡단보도') : '확인 전 신호';
+    var r = it ? REGION_BY_CODE[it.region] : null;
+    var where = r ? regionCleanLabel(r) : '';
+    var distTxt = '';
+    var ref = originInfo();
+    if (it && ref) distTxt = ' · ' + fmtDist(Math.round(haversine(ref.lat, ref.lon, it.lat, it.lon)));
+    setText($('missionTitle'), done ? '오늘 미션 완료 ✓' : '근처 확인 전 신호 1곳 재고 +' + MISSION_REWARD + ' P · 동네 정복률 UP!');
+    setText($('missionTarget'), done ? '오늘의 확인 전 신호를 확인했어요' : ('📍 ' + name + (where ? ' · ' + where : '') + distTxt));
+    setText($('missionReward'), done ? '받음 ✓' : '+' + MISSION_REWARD + ' P');
+    var go = $('missionGo'); if (go) go.hidden = done;
+    setText($('missionSub'), done ? '내일 다시 새로운 확인 전 신호로' : '아직 실측 전(예시값)');
+    card.setAttribute('aria-label', done ? '오늘의 확인 전 신호 미션 완료' : ('우리 동네 확인 전 신호 미니 미션 · ' + name + ' · 지금 측정하러 가기'));
+  }
+  function openMissionTarget() {
+    var res = missionPick();
+    if (res.state !== 'open' || !res.it) { updateMissionCard(); return false; }
+    var id = res.it.id;
+    if (!itemById[id]) { updateMissionCard(); return false; }
+    selectItem(id, { pan: true, snap: 'full' });
+    setTab('measure');
+    openSheet('full');
+    setActiveTab('measure');
+    toast('확인 전 신호예요 · 초록·빨강이 바뀌는 순간을 눌러 재 주세요', null, 'info');
+    return true;
+  }
+  /* 실제 보정 완료 시: 아직 확인 전(예시값)이던 신호를 처음 잰 것이면 미션 보너스 +20 P 지급 */
+  function missionOnMeasured(it, wasUnconfirmed) {
+    if (!it || !wasUnconfirmed) return null;
+    var m = missionLoad(), tk = walkTodayKey();
+    if (m.day !== tk) m = { day: tk, targetId: '', done: false, doneAt: 0 };
+    if (m.done) return null;
+    var r = ptsEarn('mission', '확인 전 신호 미션 · ' + (it.title || '신호'), { id: it.id });
+    if (r && r.ok) { m.targetId = it.id; m.done = true; m.doneAt = Date.now(); missionSave(m); }
+    return r;
   }
 
   /* ─────────── 자주 건너는 신호 1초 핀 (kr_pinned_signals · 최대 3개 · localStorage) ─────────── */
@@ -11514,11 +11841,35 @@
   function gwBuildList(body) {
     if (!GW.places.length && !GW.routes.length) { body.appendChild(gwBuildEmpty()); return; }
     body.appendChild(gwBuildWxRow());
+    body.appendChild(gwBuildSavedCard());
     body.appendChild(gwBuildPaceCard());
     body.appendChild(gwBuildPlacesCard());
     body.appendChild(gwBuildRoutesCard());
     body.appendChild(ce('p', 'gw-foot', '신호 예측은 공공데이터 주기·주민 실측·실시간 값을 바탕으로 한 예상이에요 · 실제 횡단 전 신호등을 꼭 눈으로 확인하세요. 도로 경로는 OpenStreetMap, 날씨는 Open-Meteo(둘 다 무료·회원가입 없음)에서 계산해요.'));
     gwUpdateListSummaries(Date.now(), true);
+  }
+  /* 내 길 리포트: 이번 주 초록불에서 아낀 시간 요약 + 공유 카드 만들기 */
+  function gwBuildSavedCard() {
+    var s = savedTimeSummary();
+    var card = ce('section', 'gw-card gw-saved');
+    card.id = 'gwSavedCard';
+    var head = ce('div', 'gw-card-head');
+    head.appendChild(ce('b', '', '⏱ 이번 주 아낀 시간'));
+    head.appendChild(ce('span', 'gw-card-sub', '이 기기에만 저장'));
+    card.appendChild(head);
+    var big = ce('div', 'gws-main');
+    big.appendChild(ce('span', 'gws-lab', '초록불에 딱 맞춰 건넌 시간'));
+    big.appendChild(ce('b', 'gws-big', s.has ? savedFmt(s.weekSec) : '0초'));
+    card.appendChild(big);
+    if (s.has) {
+      card.appendChild(ce('p', 'gws-sub', '오늘 ' + savedFmt(s.todaySec) + ' · 출발 안내 ' + fmtN(s.weekGuide) + '번 · 초록 통과 ' + fmtN(s.weekPass) + '회'));
+      var row = ce('div', 'gws-acts');
+      row.appendChild(gwBtn('gw-btn ghost', '🖼️ 한 장 카드 만들기', function () { openSavedCardModal(); }, { id: 'gwSavedCardBtn' }));
+      card.appendChild(row);
+    } else {
+      card.appendChild(ce('p', 'gw-card-empty', '첫 길 안내 후 자동 계산돼요 · 그린 웨이브 출발 안내를 쓰거나 초록불에 통과하면 여기에 쌓여요.'));
+    }
+    return card;
   }
   function gwBuildEmpty() {
     var wrap = ce('div', 'gw-empty');
@@ -12462,6 +12813,8 @@
   }
   function gwStartCountdown(r, sec) {
     GW.countdown = { routeId: gwRouteKey(r), route: r, endAt: Date.now() + sec * 1000, total: sec, beeped5: false };
+    /* 출발 카운트다운을 거쳐 출발할 때의 ‘아낀 시간’은 카운트다운을 누른 순간(바로 나갔을 때)을 기준으로 계산해 둔다 */
+    GW._pendingSaved = { key: gwRouteKey(r), sec: gwSavedWaitForRoute(r), at: Date.now() };
     gwAlertCue('tick');
     gwNotify('gw-cd-start', '출발 카운트다운', sec + '초 뒤에 출발하면 초록불을 가장 많이 만나요');
     gwUpdateDetailLive(Date.now(), true);
@@ -12571,7 +12924,7 @@
       return Math.max(0, Math.round(o.now.waitSec - o.best.waitSec));
     } catch (e) { return 0; }
   }
-  /* 초록불 통과 1회 기록(같은 신호는 한 번만) */
+  /* 초록불 통과 1회 기록(같은 신호는 한 번만) → 초록불에 통과했으면 아낀 시간(빨강 길이의 절반 추정)도 누적 */
   function gwCountPass(n, idx) {
     if (!n || !n.route || !n.route.signals) return;
     var sig = n.route.signals[idx]; if (!sig) return;
@@ -12580,7 +12933,18 @@
     n.passChecked[idx] = 1;
     var it = gwFindItem(sig); if (!it) return;
     var ev = gwEvalSignal(it, Date.now());
-    if (ev && ev.pass) walkAddPassed();
+    if (ev && ev.pass) {
+      walkAddPassed();
+      var est = savedPassEstimate(it);
+      if (est > 0) savedTimeAdd(est, 'pass');
+    }
+  }
+  /* 출발 카운트다운을 거쳐 출발했으면 그 때 계산한 절약 대기를 이어받고, 바로 출발했으면 지금 기준으로 계산한다 */
+  function gwTakePendingSaved(route) {
+    var p = GW._pendingSaved;
+    GW._pendingSaved = null;
+    if (p && p.key === gwRouteKey(route) && (Date.now() - p.at) < 90 * 1000) return Math.max(0, Math.round(p.sec || 0));
+    return gwSavedWaitForRoute(route);
   }
   function gwStartGuidance(route, fromCountdown) {
     if (!route) return;
@@ -12605,8 +12969,8 @@
     }
     walkAddStart(0);
     gwEnsureSignals(route.signals).then(function () {
-      var saved = gwSavedWaitForRoute(route);
-      if (saved > 0) walkAddSaved(saved);
+      var saved = gwTakePendingSaved(route);
+      if (saved > 0) { walkAddSaved(saved); savedTimeAdd(saved, 'guide'); }
       gwNavRefresh(Date.now(), true);
     });
     gwNavRefresh(Date.now(), true);
@@ -12616,6 +12980,7 @@
   }
   function gwEndGuidance(silent) {
     try { if (gwVoiceSupported()) window.speechSynthesis.cancel(); } catch (e) {}
+    if (BIG.open && BIG.source === 'nav') bigClockClose(true);   // 길 안내가 끝나면 왕큰 시계도 닫는다
     if (!GW.nav) { var h0 = $('navHud'); if (h0) h0.hidden = true; document.body.classList.remove('gw-nav-on'); return; }
     var wasTracking = GW.nav.startedTracking;
     gwClearRouteDraw();
@@ -12869,6 +13234,159 @@
     });
     gwUpdateNavToggles();
     var tb = $('tripsBody'); if (tb) tb.addEventListener('scroll', updateScrollFade, { passive: true });
+  }
+
+  /* ─────────── 왕큰 신호등 시계 (화면 전체 · 고대비 다크 · 초대형 남은 초 · Wake Lock) ───────────
+     · 신호 상세의 「⏱ 크게 보기」 또는 길 안내 HUD 의 「⏱ 크게 보기」로 연다(밤·눈·비·장갑 착용 시 한눈에).
+     · 실시간 / 보정됨 / 예시 배지를 반드시 함께 크게 표시하고, 예시·연동 지연 값은 숫자를 회색으로 낮춘다.
+     · navigator.wakeLock.request('screen') 은 지원 기기에서만 조용히 시도한다(실패·미지원은 무시).
+     · 화면 탭 또는 × 로 즉시 닫고 Wake Lock 을 해제한다. */
+  var BIG = { open: false, source: 'detail', itemId: null, wake: null, wakeState: 'idle' };
+  function bigClockResolveItem() {
+    if (BIG.source === 'nav') {
+      var n = GW.nav;
+      if (n && n.route && n.route.signals && n.route.signals[n.idx]) return itemById[n.route.signals[n.idx].id] || null;
+      return null;
+    }
+    return BIG.itemId ? (itemById[BIG.itemId] || null) : null;
+  }
+  function bigClockView(it, now) {
+    var res = { num: '—', stage: 'none', src: 'example', badge: '예시', phase: '', sub: '', title: (it && it.title) || '보행신호' };
+    if (!it) return res;
+    var stt = itemState(it);
+    if (it.vehicleLive) {
+      var lb = liveBoard(it, now), pkv = liveHighlight(it, now);
+      res.num = lb.count;
+      res.stage = !pkv ? 'none' : (pkv.state === 'go' ? 'green' : (pkv.state === 'clear' ? 'blink' : 'red'));
+      if (stt === 'stale') { res.src = 'stale'; res.badge = '연동 지연'; res.phase = '연동 지연 · 마지막 값'; }
+      else { res.src = 'live'; res.badge = '실시간'; res.phase = res.stage === 'green' ? '차량신호 진행' : (res.stage === 'blink' ? '차량신호 전환 중' : '차량신호 정지'); }
+      res.sub = '실시간 차량신호 · 직진·좌회전 기준(보행신호 아님)';
+      return res;
+    }
+    if (it.pedLive) {
+      var pkp = pedHighlight(it, now);
+      if (stt === 'idle' || !pkp) {
+        res.src = stt === 'stale' ? 'stale' : 'example';
+        res.badge = stt === 'idle' ? '조회 전' : (stt === 'stale' ? '연동 지연' : '실시간');
+        res.stage = 'none'; res.num = '—';
+        res.phase = stt === 'idle' ? '실시간 조회 전' : '값 없음';
+        res.sub = '서울 T-Data 실시간 보행신호 · 교차로를 열면 조회해요';
+        return res;
+      }
+      res.num = pkp.sec != null ? String(pkp.sec) : '—';
+      res.stage = pkp.state === 'go' ? 'green' : (pkp.state === 'clear' ? 'blink' : 'red');
+      if (stt === 'stale') { res.src = 'stale'; res.badge = '연동 지연'; res.phase = '연동 지연 · 마지막 값'; }
+      else { res.src = 'live'; res.badge = '실시간'; res.phase = res.stage === 'green' ? '지금 초록' : (res.stage === 'blink' ? '지금 점멸' : '지금 빨강'); }
+      res.sub = '실시간 보행신호' + (pkp.dirLabel ? ' · ' + pkp.dirLabel + '쪽' : '') + ' · 참고용';
+      return res;
+    }
+    if (!it.timer && !it.locked) {
+      res.src = 'example'; res.badge = '확인 전'; res.stage = 'none'; res.num = '—';
+      res.phase = '확인 전'; res.sub = '신호 정보 없음 · 공공데이터에 보행신호 정보가 없어요';
+      return res;
+    }
+    var cfg = getCfg(it);
+    var st = stateAt(cfg, now);
+    var b = boardStage(it, st, now);
+    res.num = b.count;
+    res.stage = st.stage;
+    var phTxt = st.stage === 'red' ? '지금 빨강' : (st.stage === 'blink' ? '지금 점멸' : '지금 초록');
+    if (it.locked) {
+      if (it.demo) { res.src = 'demo'; res.badge = '연동 예시'; res.phase = '연동 예시 · ' + phTxt; }
+      else if (stt === 'stale') { res.src = 'stale'; res.badge = '연동 지연'; res.phase = '연동 지연 · 마지막 값'; }
+      else { res.src = 'live'; res.badge = '실시간'; res.phase = phTxt; }
+      res.sub = '연동 신호 · ' + (b.sub || '');
+      return res;
+    }
+    if (stt === 'measured') { res.src = 'measured'; res.badge = '보정됨'; res.phase = phTxt; res.sub = '주민 실측 · ' + (b.sub || ''); return res; }
+    res.src = 'example'; res.badge = '예시'; res.phase = phTxt + ' · 예시값';
+    res.sub = '아직 실측 전 예시값이에요 · ' + (b.sub || '');
+    return res;
+  }
+  function bigClockTick(now) {
+    if (!BIG.open) return;
+    var el = $('bigClock'); if (!el) return;
+    var it = bigClockResolveItem();
+    if (!it) { bigClockClose(true); return; }
+    var v = bigClockView(it, now || Date.now());
+    setData(el, 'stage', v.stage);
+    setData(el, 'src', v.src);
+    setText($('bcTitle'), v.title);
+    var badge = $('bcBadge');
+    if (badge) { setData(badge, 'kind', v.src); setText(badge, v.badge); }
+    setText($('bcPhase'), v.phase);
+    setText($('bcNum'), v.num);
+    setText($('bcSub'), v.sub);
+  }
+  function bigClockWakeStatus(txt) { var el = $('bcWake'); if (el) { el.textContent = txt || ''; el.hidden = !txt; } }
+  function bigClockWakeRelease() {
+    if (BIG.wake) { try { BIG.wake.release(); } catch (e) {} }
+    BIG.wake = null; BIG.wakeState = 'idle';
+  }
+  /* 화면 꺼짐 방지: 지원 기기에서만 조용히 요청한다(미지원·실패는 아무 일도 없음) */
+  function bigClockWakeAcquire() {
+    BIG.wake = null;
+    try {
+      if (!navigator || !navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') { BIG.wakeState = 'unsupported'; bigClockWakeStatus(''); return; }
+      if (document.visibilityState && document.visibilityState !== 'visible') { BIG.wakeState = 'hidden'; return; }
+      var p = navigator.wakeLock.request('screen');
+      if (!p || typeof p.then !== 'function') { BIG.wakeState = 'failed'; bigClockWakeStatus(''); return; }
+      p.then(function (sentinel) {
+        if (!BIG.open) { try { sentinel.release(); } catch (e) {} return; }
+        BIG.wake = sentinel; BIG.wakeState = 'held';
+        bigClockWakeStatus('🔆 화면 꺼짐 방지 켜짐');
+        try {
+          sentinel.addEventListener('release', function () {
+            if (BIG.wake === sentinel) {
+              BIG.wake = null; BIG.wakeState = 'released';
+              if (BIG.open) bigClockWakeStatus('화면 꺼짐 방지가 풀렸어요 · 화면을 다시 열면 다시 켜져요');
+            }
+          });
+        } catch (e) {}
+      }).catch(function () { BIG.wakeState = 'failed'; bigClockWakeStatus(''); });
+    } catch (e) { BIG.wakeState = 'failed'; bigClockWakeStatus(''); }
+  }
+  function bigClockOpen(source) {
+    source = source === 'nav' ? 'nav' : 'detail';
+    var it = null;
+    if (source === 'nav') {
+      var n = GW.nav;
+      if (n && n.route && n.route.signals && n.route.signals[n.idx]) it = itemById[n.route.signals[n.idx].id] || null;
+    } else it = selectedId ? (itemById[selectedId] || null) : null;
+    if (!it) { toast(source === 'nav' ? '안내 중인 신호가 없어요' : '먼저 신호를 선택해 주세요'); return false; }
+    var el = $('bigClock'); if (!el) return false;
+    BIG.open = true; BIG.source = source; BIG.itemId = it.id; BIG.wakeState = 'idle';
+    el.hidden = false;
+    document.body.classList.add('bigclock-on');
+    bigClockWakeStatus('');
+    bigClockTick(Date.now());
+    bigClockWakeAcquire();
+    return true;
+  }
+  function bigClockClose(silent) {
+    if (!BIG.open) return false;
+    BIG.open = false;
+    var el = $('bigClock'); if (el) el.hidden = true;
+    document.body.classList.remove('bigclock-on');
+    bigClockWakeRelease();
+    bigClockWakeStatus('');
+    if (!silent) toast('왕큰 시계를 닫았어요');
+    return true;
+  }
+  function bigClockState() {
+    var el = $('bigClock');
+    return {
+      open: !!BIG.open, source: BIG.source, itemId: BIG.itemId, hidden: el ? !!el.hidden : null,
+      stage: el ? (el.dataset.stage || '') : '', src: el ? (el.dataset.src || '') : '',
+      title: $('bcTitle') ? $('bcTitle').textContent : '', badge: $('bcBadge') ? $('bcBadge').textContent : '',
+      badgeKind: $('bcBadge') ? ($('bcBadge').dataset.kind || '') : '',
+      phase: $('bcPhase') ? $('bcPhase').textContent : '', num: $('bcNum') ? $('bcNum').textContent : '', sub: $('bcSub') ? $('bcSub').textContent : '',
+      wakeState: BIG.wakeState, wakeHeld: !!BIG.wake, wakeTxt: $('bcWake') ? $('bcWake').textContent : '',
+      numFont: $('bcNum') ? getComputedStyle($('bcNum')).fontSize : '', numColor: $('bcNum') ? getComputedStyle($('bcNum')).color : '',
+      numVariant: $('bcNum') ? getComputedStyle($('bcNum')).fontVariantNumeric : '',
+      rect: el ? (function () { var b = el.getBoundingClientRect(); return { w: Math.round(b.width), h: Math.round(b.height) }; })() : null,
+      btnDetail: $('shBigClock') ? $('shBigClock').textContent.trim() : '', btnHud: $('nhBig') ? $('nhBig').textContent.trim() : ''
+    };
   }
 
   /* ─────────── 검증용 훅 ─────────── */
@@ -13199,7 +13717,7 @@
     /* 초록 P · 꾸미기 상점 · 우리 동네 정복률 검증용 훅 */
     points: function () {
       var p = ptsLoad();
-      return { balance: p.balance, earned: p.earned, day: p.day, dayEarn: p.dayEarn, ledger: p.ledger.slice(0, 30), cooldown: p.cooldown, owned: Object.keys(p.owned), equipped: p.equipped, milestones: p.milestones, tripDay: p.tripDay };
+      return { balance: p.balance, earned: p.earned, day: p.day, dayEarn: p.dayEarn, ledger: p.ledger.slice(0, 30), cooldown: p.cooldown, owned: Object.keys(p.owned), equipped: p.equipped, milestones: p.milestones, tripDay: p.tripDay, missionDay: p.missionDay || '', missionCd: p.missionCd };
     },
     shopItems: function () { return PTS_SHOP.map(function (x) { return { id: x.id, cat: x.cat, name: x.name, price: x.price, ico: x.ico }; }); },
     buyItem: function (id) { return ptsBuyItem(id); },
@@ -13228,6 +13746,44 @@
     pinToggle: function (id) { return togglePin(id || selectedId); },
     openPin: function (id) { var pin = null; pinsLoad().forEach(function (p) { if (p.id === id) pin = p; }); if (pin) openPinnedSignal(pin); return !!pin; },
     reportPrefill: function (kind) { return openReportPrefill(kind === 'none' ? 'none' : 'time'); },
+    /* 신호등에서 아낀 시간 · 왕큰 시계 · 확인 전 신호 미션 검증용 훅 */
+    saved: function () { return savedTimeSummary(); },
+    savedRaw: function () { return savedTimeLoad(); },
+    savedAdd: function (sec, kind) { return savedTimeAdd(sec, kind); },
+    openSavedCard: function () { return openSavedCardModal(); },
+    closeSavedCard: function () { closeSavedCardModal(); return true; },
+    savedCardInfo: function () {
+      var cv = savedCardState.canvas, s = savedTimeSummary();
+      return {
+        w: cv ? cv.width : 0, h: cv ? cv.height : 0, name: savedCardFileName(), has: s.has, weekSec: s.weekSec,
+        open: $('savedCardModal') ? !$('savedCardModal').hidden : false,
+        imgLen: $('scmImg') ? String($('scmImg').src || '').length : 0,
+        imgOk: $('scmImg') ? !!($('scmImg').complete && $('scmImg').naturalWidth > 0) : false,
+        note: $('scmNote') ? $('scmNote').textContent : '', sub: $('scmSub') ? $('scmSub').textContent : '',
+        myWeek: $('mySavedWeek') ? $('mySavedWeek').textContent : '', mySub: $('mySavedSub') ? $('mySavedSub').textContent : '',
+        myActsHidden: $('mySavedActs') ? $('mySavedActs').hidden : null, myEmptyHidden: $('mySavedEmpty') ? $('mySavedEmpty').hidden : null,
+        tripsCard: $('gwSavedCard') ? $('gwSavedCard').textContent : ''
+      };
+    },
+    bigClockState: function () { return bigClockState(); },
+    openBigClock: function (src) { return bigClockOpen(src || 'detail'); },
+    closeBigClock: function () { return bigClockClose(); },
+    mission: function () {
+      var r = missionPick();
+      return {
+        state: r.state, id: r.it ? r.it.id : '', title: r.it ? r.it.title : '', region: r.it ? r.it.region : '',
+        hidden: $('missionCard') ? $('missionCard').hidden : null,
+        cardState: $('missionCard') ? ($('missionCard').getAttribute('data-state') || '') : '',
+        cardId: $('missionCard') ? ($('missionCard').getAttribute('data-id') || '') : '',
+        titleTxt: $('missionTitle') ? $('missionTitle').textContent : '',
+        target: $('missionTarget') ? $('missionTarget').textContent : '',
+        reward: $('missionReward') ? $('missionReward').textContent : '',
+        sub: $('missionSub') ? $('missionSub').textContent : '',
+        goHidden: $('missionGo') ? $('missionGo').hidden : null,
+        goTxt: $('missionGo') ? $('missionGo').textContent : ''
+      };
+    },
+    openMission: function () { return openMissionTarget(); },
     ticketForm: function () {
       return { open: !$('assistTicket').hidden, type: $('asTicketType').value, desc: $('asTicketDesc').value, ctx: $('asTicketCtx').textContent };
     },

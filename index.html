@@ -247,6 +247,19 @@
       <span class="cq-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="conquestBarWrap"><i id="conquestBar"></i></span>
       <span class="cq-sub" id="conquestSub">지역 신호를 불러오는 중이에요</span>
     </button>
+    <!-- 우리 동네 확인 전 신호 미니 미션 (근처 로드된 샤드의 확인 전 신호 1곳 · 보정 완료 시 +20 P 하루 1회) -->
+    <section id="missionCard" class="mission" aria-label="우리 동네 확인 전 신호 미니 미션" data-state="open" hidden>
+      <div class="ms-top">
+        <span class="ms-badge">🎯 오늘의 미니 미션</span>
+        <span class="ms-reward" id="missionReward">+20 P</span>
+      </div>
+      <b class="ms-title" id="missionTitle">근처 확인 전 신호 1곳 재고 +20 P · 동네 정복률 UP!</b>
+      <span class="ms-target" id="missionTarget">📍 확인 전 신호 찾는 중…</span>
+      <div class="ms-foot">
+        <span class="ms-sub" id="missionSub">아직 실측 전(예시값)인 신호예요</span>
+        <button type="button" id="missionGo" class="ms-go">지금 측정하러 가기 →</button>
+      </div>
+    </section>
     <div class="sheet-seg" role="tablist" aria-label="바텀 시트 보기">
       <button type="button" id="segNear" class="seg-btn on" role="tab" aria-selected="true" aria-controls="paneNear">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s6.2-5.2 6.2-10.2A6.2 6.2 0 0 0 5.8 10.8C5.8 15.8 12 21 12 21Z"/><circle cx="12" cy="10.6" r="2.2"/></svg>
@@ -380,6 +393,23 @@
       <p id="myWalkEmpty" class="mw-empty" hidden>내 길 안내를 시작하면 자동으로 쌓여요</p>
       <button type="button" id="myWalkGo" class="mw-go">내 길 열기 <span aria-hidden="true">›</span></button>
     </section>
+    <!-- 신호등에서 아낀 시간 (이번 주 · 한 장 공유 카드 · 이 기기에만 저장) -->
+    <section id="mySavedCard" class="my-saved" aria-label="신호등에서 아낀 시간" data-has="0">
+      <div class="msv-head">
+        <b>⏱ 초록불에서 아낀 시간</b>
+        <span class="msv-priv">🔒 이 기기에만 저장</span>
+      </div>
+      <div class="msv-main">
+        <span class="msv-lab">이번 주 아낀 시간</span>
+        <b class="msv-big" id="mySavedWeek">0초</b>
+      </div>
+      <p class="msv-sub" id="mySavedSub">첫 길 안내 후 자동 계산돼요</p>
+      <p class="msv-empty" id="mySavedEmpty">내 길에서 그린 웨이브 출발 안내를 쓰거나 초록불에 통과하면 여기에 쌓여요.</p>
+      <div class="msv-acts" id="mySavedActs" hidden>
+        <button type="button" id="mySavedPreview" class="mp-btn primary"><span aria-hidden="true">🖼️</span> 한 장 카드 만들기</button>
+        <button type="button" id="mySavedShare" class="mp-btn"><span aria-hidden="true">📤</span> 공유하기</button>
+      </div>
+    </section>
     <!-- 자주 건너는 신호 고정 목록 -->
     <section id="myPinsCard" class="my-pins" aria-label="고정한 신호">
       <div class="my-pins-head">
@@ -392,7 +422,7 @@
     <div class="my-guide-row">
       <button type="button" class="my-guide" id="myWhatsNew">
         <span class="mg-top"><span class="mg-ico" aria-hidden="true">✨</span><b>업데이트 소식</b></span>
-        <span class="mg-bottom"><span class="ver-badge" id="myWhatsNewVer">v2027.01.04</span></span>
+        <span class="mg-bottom"><span class="ver-badge" id="myWhatsNewVer">v2027.01.05</span></span>
       </button>
       <button type="button" class="my-guide" id="myOnboard">
         <span class="mg-top"><span class="mg-ico" aria-hidden="true">🧭</span><b>사용법 다시 보기</b></span>
@@ -550,6 +580,9 @@
           </button>
           <button type="button" id="shPin" class="alert-toggle pin-toggle" aria-pressed="false" aria-label="이 신호를 지도 상단에 고정" title="지도 상단에 고정 (최대 3개)">
             <span aria-hidden="true">📌</span><span id="shPinTxt">고정</span>
+          </button>
+          <button type="button" id="shBigClock" class="alert-toggle big-toggle" aria-label="왕큰 신호등 시계로 크게 보기">
+            <span aria-hidden="true">⏱</span><span>크게 보기</span>
           </button>
         </div>
 
@@ -800,6 +833,7 @@
   <div class="nh-row3">
     <button type="button" id="nhVoice" class="nh-tog on" aria-pressed="true" aria-label="음성 안내 켜기·끄기"><span aria-hidden="true">🔊</span>음성</button>
     <button type="button" id="nhVib" class="nh-tog on" aria-pressed="true" aria-label="진동 안내 켜기·끄기"><span aria-hidden="true">📳</span>진동</button>
+    <button type="button" id="nhBig" class="nh-tog nh-big" aria-label="왕큰 신호등 시계로 크게 보기"><span aria-hidden="true">⏱</span>크게 보기</button>
     <span class="nh-road" id="nhRoad">직선 추정</span>
   </div>
   <div class="nh-prog" aria-hidden="true"><i id="nhProg"></i></div>
@@ -872,7 +906,7 @@
     <div class="wn-head">
       <div class="wn-top">
         <span class="wn-kicker"><i aria-hidden="true"></i>WHAT'S NEW</span>
-        <span class="wn-ver" id="wnVer">v2027.01.04</span>
+        <span class="wn-ver" id="wnVer">v2027.01.05</span>
       </div>
       <h2 id="wnTitle">업데이트 소식</h2>
       <p class="wn-sub" id="wnSub">이번 업데이트에서 새로 생긴 기능이에요.</p>
@@ -973,6 +1007,41 @@
 
 <!-- ─────────── 오프라인 · 토스트 · 부팅 · 오류 ─────────── -->
 <div id="offlineBar" class="offline-bar" role="status" hidden>오프라인 상태예요 · 이미 불러온 지역만 표시됩니다</div>
+
+<!-- ─────────── 왕큰 신호등 시계 (화면 전체 · 고대비 다크 · 초대형 남은 초 · Wake Lock) ─────────── -->
+<div id="bigClock" class="bigclock" role="dialog" aria-modal="true" aria-label="왕큰 신호등 시계" data-stage="none" data-src="example" hidden>
+  <div class="bc-top">
+    <span class="bc-title" id="bcTitle">보행신호</span>
+    <span class="bc-badge" id="bcBadge" data-kind="example">예시</span>
+    <button type="button" id="bcClose" class="bc-close" aria-label="크게 보기 닫기">×</button>
+  </div>
+  <button type="button" id="bcTapZone" class="bc-zone" aria-label="탭하면 크게 보기 닫기">
+    <span class="bc-phase" id="bcPhase">지금 초록</span>
+    <span class="bc-num" id="bcNum">—</span>
+    <span class="bc-unit">초</span>
+    <span class="bc-sub" id="bcSub"></span>
+  </button>
+  <div class="bc-foot">
+    <span class="bc-wake" id="bcWake" hidden></span>
+    <span class="bc-hint">화면을 탭하거나 × 를 누르면 닫혀요</span>
+  </div>
+</div>
+
+<!-- ─────────── 초록불에서 아낀 시간 한 장 공유 카드 모달 ─────────── -->
+<div id="savedCardModal" class="pm scm" role="dialog" aria-modal="true" aria-labelledby="scmTitle" hidden>
+  <div class="pm-backdrop" id="scmBackdrop"></div>
+  <div class="pm-card scm-card" role="document">
+    <button type="button" id="scmClose" class="lm-close" aria-label="공유 카드 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <h2 id="scmTitle" class="scm-title">이번 주 아낀 시간 카드</h2>
+    <p class="scm-sub" id="scmSub">이번 주 아낀 시간을 한 장으로 담았어요</p>
+    <div class="scm-pv"><img id="scmImg" alt="이번 주 아낀 시간 공유 카드 미리보기"></div>
+    <div class="scm-acts">
+      <button type="button" id="scmSave" class="mp-btn primary"><span aria-hidden="true">⬇️</span> 이미지 저장 (PNG)</button>
+      <button type="button" id="scmShare" class="mp-btn"><span aria-hidden="true">📤</span> 공유하기</button>
+    </div>
+    <p class="scm-note" id="scmNote"></p>
+  </div>
+</div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <div id="boot" class="boot">
