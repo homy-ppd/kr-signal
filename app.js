@@ -84,6 +84,7 @@
     act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_', meta: 'kr_sigmeta',
     posProp: 'kr_pos_prop', tkRead: 'kr_tk_read',
     seenVer: 'kr_seen_app_ver', obDone: 'kr_onboarding_done', obDoneUid: 'kr_onboarding_done_',
+    wnMute: 'kr_whats_new_mute',
     walk: 'kr_walk_stats_v1', pins: 'kr_pinned_signals'
   };
   var VIS = { live: '#03C75A', stale: '#F59E0B', measured: '#03C75A', example: '#8B95A1', nosig: '#C4CCD4', demo: '#4E5968' };
@@ -3535,21 +3536,24 @@
     var cand = $('pmTrustCand');
     if (cand) cand.hidden = !(s && commIsPromotionCandidate(s));
     var code = $('pmCode');
-    if (code) code.textContent = (s && s.friend_code) ? s.friend_code : '—';
+    var codeStr = (s && s.friend_code) ? s.friend_code : '';
+    if (code) code.textContent = codeStr || '—';
+    var pmCb = $('pmCodeBtn'); if (pmCb) pmCb.disabled = !codeStr;
     renderActBadges(actBox, s);
   }
 
   /* ── 친구 코드 복사 · 초대 링크 복사 ── */
-  function commCopyText(text, okMsg) {
+  function commCopyText(text, okMsg, did) {
     if (!text) return;
-    copyText(text, function (ok) { toast(ok ? okMsg : '복사하지 못했어요 · 길게 눌러 직접 복사해 주세요'); });
+    copyText(text, function (ok) { toast(ok ? okMsg : '복사하지 못했어요 · 길게 눌러 직접 복사해 주세요'); if (did) did(ok); });
   }
-  function commCopyFriendCode() {
+  function commCopyFriendCode(opts) {
+    opts = opts || {};
     if (!comm.sqlMissing && !(sb && auth.user)) { openLoginModal(); return; }
     if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
     var s = comm.summary;
     if (!s || !s.friend_code) { toast('친구 코드를 아직 받지 못했어요 · 잠시 후 다시 시도해 주세요'); return; }
-    commCopyText(s.friend_code, '친구 코드를 복사했어요 · ' + s.friend_code);
+    commCopyText(s.friend_code, '친구 코드를 복사했어요 · ' + s.friend_code, opts.onDone);
   }
   function commCopyInviteLink() {
     if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
@@ -4281,13 +4285,28 @@
     clearNode(body);
     if (comm.sqlMissing) {
       body.appendChild(ce('div', 'comm-notice', COMMUNITY_SQL_NOTICE));
+      var dotS = $('myFriendsDot'); if (dotS) dotS.hidden = true;
       return;
     }
     if (!(sb && auth.user)) {
-      body.appendChild(ce('div', 'tk-gate-msg', '로그인하면 친구 코드로 친구를 맺고 내 길·위치를 나눌 수 있어요'));
-      var lb = ce('button', 'tk-btn primary tk-login', '로그인'); lb.type = 'button';
+      var gate = ce('div', 'fr-gate');
+      var gtop = ce('div', 'fr-gate-top');
+      gtop.appendChild(ce('span', 'fr-gate-ico', '🤝'));
+      var gt = ce('div', 'fr-gate-t');
+      gt.appendChild(ce('b', '', '친구 추가는 여기서'));
+      gt.appendChild(ce('span', '', '로그인하면 내 친구 코드가 바로 발급돼요'));
+      gtop.appendChild(gt);
+      gate.appendChild(gtop);
+      var gd = ce('p', 'fr-gate-d');
+      gd.appendChild(document.createTextNode('로그인하면 '));
+      gd.appendChild(ce('b', '', '내 친구 코드(KR-U-XXXX)'));
+      gd.appendChild(document.createTextNode('로 친구를 추가하고 길·위치를 나눌 수 있어요.'));
+      gate.appendChild(gd);
+      var lb = ce('button', 'fr-login-btn', '로그인하기'); lb.type = 'button'; lb.id = 'frLoginBtn';
       lb.addEventListener('click', function () { openLoginModal(); });
-      body.appendChild(lb);
+      gate.appendChild(lb);
+      body.appendChild(gate);
+      var dot0 = $('myFriendsDot'); if (dot0) dot0.hidden = true;
       return;
     }
     var uid = auth.user.id;
@@ -4311,6 +4330,7 @@
     var accepted = comm.friends.filter(function (f) { return f.status === 'accepted'; });
     var incoming = comm.friends.filter(function (f) { return f.status === 'pending' && f.direction === 'in'; });
     var outgoing = comm.friends.filter(function (f) { return f.status === 'pending' && f.direction === 'out'; });
+    var fdot = $('myFriendsDot'); if (fdot) fdot.hidden = !incoming.length;
 
     /* 받은 요청 */
     if (incoming.length) {
@@ -8399,6 +8419,31 @@
     updateSignalHud();
     updateLiveBanner();
   }
+  /* ── MY 탭 「친구 · 공유」로 바로 이동: 부드럽게 스크롤 + 잠깐 하이라이트 ──
+     · MY 바로가기 [친구] 버튼과 프로필 모달 [친구 추가·관리 →] 버튼이 같이 쓴다 */
+  var myFriendsFlashT = 0, myCodeHintT = 0;
+  function myScrollToFriends() {
+    var sheet = $('sheetMy'), card = $('myFriendsCard');
+    if (!sheet || !card || sheet.hidden) return false;
+    var rs = sheet.getBoundingClientRect(), rc = card.getBoundingClientRect();
+    var target = Math.max(0, sheet.scrollTop + (rc.top - rs.top) - 10);
+    var reduce = false;
+    try { reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
+    try { sheet.scrollTo({ top: target, behavior: reduce ? 'auto' : 'smooth' }); }
+    catch (e) { sheet.scrollTop = target; }
+    card.classList.remove('fr-flash');
+    void card.offsetWidth;
+    card.classList.add('fr-flash');
+    clearTimeout(myFriendsFlashT);
+    myFriendsFlashT = setTimeout(function () { card.classList.remove('fr-flash'); }, 1800);
+    return true;
+  }
+  function goMyFriends() {
+    if (!$('profileModal').hidden) closeProfile();
+    if (!(activeBottomTab === 'my' && sheetMode === 'my' && sheetOpen)) handleBottomTab('my');
+    else if (sheetSnap === 'min') applySheetSnap('mid');
+    setTimeout(function () { myScrollToFriends(); }, 120);
+  }
   function handleBottomTab(tab) {
     savedPrevTab = activeBottomTab === 'my' ? (savedPrevTab || 'map') : activeBottomTab;
     if (tab === 'map') {
@@ -8632,6 +8677,7 @@
     $('myActFix').addEventListener('click', quickMeasure);
     $('myActLive').addEventListener('click', openLiveDemo);
     $('myActFav').addEventListener('click', openFavListFromMy);
+    on($('myActFriends'), 'click', function () { myScrollToFriends(); });
     $('myActAsk').addEventListener('click', openAskFromMy);
     $('myMoreFav').addEventListener('click', openFavListFromMy);
     $('myNoticeBtn').addEventListener('click', openNotice);
@@ -8654,6 +8700,16 @@
     });
     $('pmClose').addEventListener('click', closeProfile);
     $('pmBackdrop').addEventListener('click', closeProfile);
+    on($('pmCodeBtn'), 'click', function () {
+      var hint = $('pmCodeHint');
+      commCopyFriendCode({ onDone: function (ok) {
+        if (!ok || !hint) return;
+        hint.textContent = '복사됨 ✓';
+        clearTimeout(myCodeHintT);
+        myCodeHintT = setTimeout(function () { if (hint) hint.textContent = '복사'; }, 1500);
+      } });
+    });
+    on($('pmCodeFriends'), 'click', goMyFriends);
     $('pmNickSave').addEventListener('click', saveNickname);
     $('pmNick').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveNickname(); } });
     $('pmLogout').addEventListener('click', doLogout);
@@ -8762,6 +8818,7 @@
   function guideGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function guideSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   function guideSeenVer() { return guideGet(LS.seenVer) || ''; }
+  function wnMuted() { return guideGet(LS.wnMute) === '1'; }
   function guideDeviceDone() { return guideGet(LS.obDone) === '1'; }
   function guideUidDone(uid) { return !!(uid && guideGet(LS.obDoneUid + uid) === '1'); }
   function guideCurUid() { return (auth && auth.user && auth.user.id) ? String(auth.user.id) : ''; }
@@ -8775,7 +8832,7 @@
       skip['kr_invite_ref'] = 1; skip['kr_invite_done'] = 1; skip['kr_seoulped_calls'] = 1; skip['kr_ai_help'] = 1; skip['kr_tk_read'] = 1;
       skip['kr_gw_pace'] = 1; skip['kr_gw_sound'] = 1; skip['kr_gw_notify'] = 1; skip['kr_gw_wxpace'] = 1;
       skip['kr_gw_voice'] = 1; skip['kr_gw_vib'] = 1; skip['kr_gw_quick'] = 1; skip['kr_gw_last'] = 1; skip['kr_gw_ai'] = 1; skip['kr_gw_wx'] = 1;
-      skip['kr_walk_stats_v1'] = 1; skip['kr_pinned_signals'] = 1;
+      skip['kr_walk_stats_v1'] = 1; skip['kr_pinned_signals'] = 1; skip['kr_whats_new_mute'] = 1;
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
         if (!k || k.indexOf('kr_') !== 0) continue;
@@ -8804,7 +8861,7 @@
     return false;
   }
   function refreshGuideBadges() {
-    var unseen = guideSeenVer() !== APP_VERSION;
+    var unseen = guideSeenVer() !== APP_VERSION && !wnMuted();
     ['myWhatsNewVer', 'ipWhatsNewVer'].forEach(function (id) {
       var el = $(id); if (!el) return;
       el.textContent = 'v' + APP_VERSION;
@@ -8879,6 +8936,29 @@
       m.classList.remove('closing');
     }, 190);
   }
+  /* ── 업데이트 소식 자동 알림 on/off (kr_whats_new_mute) ──
+     · ‘다시 보지 않기’ = 이 버전 본 것으로 저장 + 앞으로 새 버전이 나와도 자동 팝업 안 띄움
+     · MY › 업데이트 소식으로 직접 열면 언제든 볼 수 있고, 토글로 자동 알림을 다시 켤 수 있다 */
+  function wnSyncAuto() {
+    var muted = wnMuted();
+    var tg = $('wnAutoToggle');
+    if (tg) {
+      tg.classList.toggle('on', !muted);
+      tg.setAttribute('aria-checked', muted ? 'false' : 'true');
+      tg.setAttribute('aria-label', muted ? '자동 알림 켜기' : '자동 알림 끄기');
+    }
+    var t = $('wnAutoT'); if (t) t.textContent = muted ? '자동 알림 켜기' : '새 업데이트 자동 알림';
+    var s = $('wnAutoS'); if (s) s.textContent = muted ? '지금 꺼짐 · 새 버전이 나와도 자동으로 뜨지 않아요' : '켜짐 · 새 버전이 나오면 한 번 알려 드려요';
+    var mb = $('wnMute');
+    if (mb) { mb.classList.toggle('on', muted); mb.setAttribute('aria-pressed', muted ? 'true' : 'false'); }
+  }
+  function wnSetMute(mute, silent) {
+    guideSet(LS.wnMute, mute ? '1' : '0');
+    if (!mute) guideSet(LS.seenVer, APP_VERSION);   // 지금 보고 있는 버전은 본 것으로
+    wnSyncAuto();
+    refreshGuideBadges();
+    if (!silent) toast(mute ? '업데이트 자동 알림을 꺼요 · MY › 업데이트 소식에서 다시 켤 수 있어요' : '새 업데이트가 나오면 자동으로 알려 드려요');
+  }
   function openWhatsNew(opts) {
     opts = opts || {};
     var m = $('wnModal'); if (!m) return;
@@ -8886,6 +8966,7 @@
     closeTransient('whatsnew');
     clearTimeout(GUIDE.wnCloseTimer);
     renderWhatsNew();
+    wnSyncAuto();
     m.classList.remove('closing');
     m.hidden = false;
     GUIDE.wnOpen = true;
@@ -9034,7 +9115,7 @@
     var seen = guideSeenVer();
     var existing = hasRec || !!seen;                              // 앱 기록이 있거나 이전 버전을 본 적이 있으면 기존 사용자
     if (!deviceDone && !existing) { openOnboarding({ auto: true }); return; }     // ① 완전 첫 방문 → 온보딩 먼저
-    if (seen !== APP_VERSION && existing && !GUIDE.urlRef) openWhatsNew({ auto: true });   // ② 기존 사용자
+    if (seen !== APP_VERSION && existing && !GUIDE.urlRef && !wnMuted()) openWhatsNew({ auto: true });   // ② 기존 사용자 (자동 알림을 끈 사람은 건너뜀)
   }
   function guideScheduleAuto() {
     if (GUIDE.scheduled) return;
@@ -9077,7 +9158,10 @@
       wnOpen: GUIDE.wnOpen, obOpen: GUIDE.obOpen, obIndex: GUIDE.obIndex, obAuto: GUIDE.obAuto, obTitle: title,
       uid: uid, uidDone: uid ? guideUidDone(uid) : false,
       wnVer: $('wnVer') ? $('wnVer').textContent : '',
-      wnItemCount: document.querySelectorAll('#wnBody .wn-item').length
+      wnItemCount: document.querySelectorAll('#wnBody .wn-item').length,
+      wnMuted: wnMuted(),
+      wnAutoChecked: $('wnAutoToggle') ? $('wnAutoToggle').getAttribute('aria-checked') : '',
+      wnAutoLabel: $('wnAutoT') ? $('wnAutoT').textContent : ''
     };
   }
   function guideBindUI() {
@@ -9085,6 +9169,13 @@
     on($('wnClose'), 'click', function () { closeWhatsNew(); });
     on($('wnBackdrop'), 'click', function () { closeWhatsNew(); });
     on($('wnGo'), 'click', function () { closeWhatsNew({ go: guidePrimaryGo() }); });
+    on($('wnMute'), 'click', function () {
+      guideSet(LS.wnMute, '1');
+      closeWhatsNew();                       // kr_seen_app_ver = APP_VERSION 저장 + 닫기
+      wnSyncAuto(); refreshGuideBadges();
+      toast('업데이트 자동 알림을 꺼요 · MY › 업데이트 소식에서 다시 켤 수 있어요');
+    });
+    on($('wnAutoToggle'), 'click', function () { wnSetMute(!wnMuted()); });
     on($('wnBody'), 'click', function (e) {
       var t = e.target;
       var tg = t && t.closest ? t.closest('#wnOldToggle') : null;
