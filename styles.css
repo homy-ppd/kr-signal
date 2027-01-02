@@ -1431,7 +1431,7 @@ button.pm-row:hover { background: var(--surface-3); }
 .nav-hud.nh-anim .nh-row2 { animation: nhSwap .34s cubic-bezier(.22, 1, .36, 1) .03s both; }
 @keyframes nhSwap { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
 body.gw-nav-on .live-banner { opacity: 0; pointer-events: none; }
-body.gw-nav-on .signal-hud { top: calc(var(--top-h, 100px) + 146px); }
+body.gw-nav-on .signal-hud { top: calc(var(--top-h, 100px) + 186px); }
 body.gw-nav-on .gw-pick { display: none; }
 
 /* 지도에 그리는 길 선 · 출발/도착 핀 · 다음 신호 마커 */
@@ -1466,7 +1466,7 @@ body.gw-nav-on .gw-pick { display: none; }
   .trips-body { padding-bottom: 18px; }
   .nav-hud { left: calc(380px + 14px); right: auto; width: min(420px, calc(100vw - 380px - 72px)); top: 14px; }
   .gw-pick { left: calc(380px + 14px); right: auto; width: min(420px, calc(100vw - 380px - 72px)); top: 14px; }
-  body.gw-nav-on .signal-hud { top: 152px; }
+  body.gw-nav-on .signal-hud { top: 192px; }
 }
 
 /* 절제된 모션: 움직임을 줄여 달라고 하면 전환·애니메이션을 끈다 */
@@ -2397,3 +2397,77 @@ body.bigclock-on .tabbar, body.bigclock-on .topbar { visibility: hidden; }
 .nh-combo[hidden] { display: none; }
 @keyframes comboPop { 0% { transform: scale(.72); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .att-slot[data-state="today"] .att-day { animation: none; } .nh-combo { animation: none; } }
+
+/* ═══════════════════════════════════════════════════════════════════
+   v2027.01.07 — 초록이 마스코트 · 1초 출발 비교 카드 · 극악 신호등 성적표 · 1탭 돌발 제보
+   ═══════════════════════════════════════════════════════════════════ */
+/* 초록이 마스코트 (128px WebP data URI · 원형 아바타) */
+.choroki { display: block; object-fit: cover; background: #EAF7F0; }
+.tb-icon.ai .chk-btn { width: 27px; height: 27px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(3, 199, 90, .25); }
+.as-head-id { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.as-head .chk-ava { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(3, 199, 90, .22); }
+.msg.loading.has-ava { display: flex; align-items: center; gap: 7px; }
+.msg .msg-ava { flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(3, 199, 90, .22); }
+.gw-qc-ico.choroki { border-radius: 50%; background: #E7F8EF; object-fit: cover; }
+
+/* 지금 vs 최적 출발 1초 비교 카드 (지도 홈 상단 · 저장한 내 길이 있을 때) */
+.gwcmp { flex: 0 0 auto; display: flex; flex-direction: column; gap: 5px; width: auto; margin: 2px 14px 7px; padding: 9px 11px 8px; border: 0.5px solid rgba(3, 199, 90, .28); border-radius: 16px; background: linear-gradient(135deg, #F1FBF6 0%, #FFFFFF 78%); font-family: inherit; text-align: left; cursor: pointer; transition: transform .12s var(--ease); }
+.gwcmp:active { transform: scale(.985); }
+.gwcmp[hidden] { display: none; }
+.gwcmp-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gwcmp-ava { flex: 0 0 auto; width: 22px; height: 22px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(3, 199, 90, .22); }
+.gwcmp-head b { flex: 0 0 auto; font-size: 12px; font-weight: 800; letter-spacing: -.03em; color: var(--ink); }
+.gwcmp-route { flex: 1 1 auto; min-width: 0; font-size: 10.5px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.gwcmp-chev { flex: 0 0 auto; color: var(--subtle); font-size: 14px; line-height: 1; }
+.gwcmp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.gwcmp-cell { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 7px 9px 6px; border-radius: 12px; background: #F4F6F8; border: 1px solid transparent; }
+.gwcmp-cell.now { background: #F4F6F8; }
+.gwcmp-cell.best.on { background: #E9FBF1; border-color: rgba(3, 199, 90, .4); box-shadow: 0 1px 6px rgba(3, 199, 90, .12); }
+.gwcmp-lab { font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gwcmp-cell.best.on .gwcmp-lab { color: var(--accent-ink); font-weight: 800; }
+.gwcmp-wait { font-size: 17px; font-weight: 800; letter-spacing: -.04em; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.22; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gwcmp-sub { font-size: 10px; font-weight: 600; color: var(--subtle); line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gwcmp-sub.save { color: #00823A; font-weight: 800; font-size: 11px; }
+.gwcmp-foot { font-size: 9.5px; font-weight: 500; color: var(--subtle); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 우리 동네 극악 신호등 성적표 TOP 5 */
+.worst-wrap { margin-top: 12px; }
+.worst-wrap:empty { display: none; }
+.worst { padding: 11px 11px 9px; border-radius: 16px; border: 0.5px solid rgba(229, 72, 77, .22); background: linear-gradient(135deg, #FFF6F3 0%, #FFFFFF 78%); }
+.wr-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+.wr-title { flex: 0 0 auto; font-size: 12.5px; font-weight: 800; letter-spacing: -.03em; color: var(--ink); }
+.wr-region { flex: 1 1 auto; min-width: 0; text-align: right; font-size: 10px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.wr-row { display: flex; align-items: stretch; gap: 5px; }
+.wr-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 7px 8px; border: 0.5px solid rgba(15, 23, 42, .07); border-radius: 11px; background: #fff; font-family: inherit; text-align: left; cursor: pointer; transition: background .15s, transform .12s var(--ease); }
+.wr-main:active { background: var(--surface-2); transform: scale(.99); }
+.wr-rank { flex: 0 0 auto; min-width: 32px; height: 22px; padding: 0 5px; border-radius: 999px; background: var(--surface-3); color: var(--ink-3); font-size: 10.5px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
+.wr-rank.top { background: #FDECEC; color: #C2282E; }
+.wr-tx { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.wr-name { font-size: 12.5px; font-weight: 700; color: var(--ink); letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wr-meta { font-size: 10px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wr-share { flex: 0 0 auto; width: 44px; border: 0.5px solid rgba(15, 23, 42, .1); border-radius: 11px; background: #fff; color: var(--ink-3); font-family: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.wr-share:active { background: var(--surface-2); transform: scale(.96); }
+.wr-empty { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.5; word-break: keep-all; }
+.wr-note { margin: 7px 0 0; font-size: 9.5px; color: var(--subtle); line-height: 1.45; word-break: keep-all; }
+
+/* 초록이 한 줄 브리핑 (내 길 목록 상단 · 히어로) */
+.chkb-row { display: flex; align-items: flex-start; gap: 9px; }
+.chkb-ava { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(3, 199, 90, .22); }
+.chkb-tx { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.chkb-name { font-size: 10.5px; font-weight: 800; color: var(--accent-ink); letter-spacing: -.01em; }
+.chkb-line { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); line-height: 1.42; letter-spacing: -.02em; word-break: keep-all; }
+.chkb-basis { display: block; margin-top: 6px; font-size: 9.5px; color: var(--subtle); line-height: 1.4; word-break: keep-all; }
+.gwh-brief { display: flex; align-items: center; gap: 6px; margin-top: 1px; padding: 6px 8px; border-radius: 10px; background: rgba(3, 199, 90, .07); }
+.gwh-brief-ava { flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%; }
+.gwh-brief-t { flex: 1 1 auto; min-width: 0; font-size: 11px; font-weight: 700; color: var(--accent-ink); line-height: 1.4; word-break: keep-all; }
+
+/* 길 위 1탭 돌발 제보 (HUD · 내 길 상세) */
+.nh-row4 { display: flex; align-items: center; gap: 5px; }
+.nhb-lab { flex: 0 0 auto; font-size: 10px; font-weight: 800; color: var(--red-deep); white-space: nowrap; }
+.nhb-btn { flex: 1 1 0; min-width: 0; height: 30px; padding: 0 4px; border-radius: 10px; border: 1px solid rgba(15, 23, 42, .1); background: #fff; color: var(--ink-2); font-family: inherit; font-size: 10.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background .15s, transform .12s var(--ease); }
+.nhb-btn:active { transform: scale(.96); background: var(--surface-2); }
+.gw-burst-row { display: flex; gap: 6px; }
+.gw-burst-btn { flex: 1 1 0; min-width: 0; height: 38px; padding: 0 4px; border-radius: 11px; border: 1px solid rgba(15, 23, 42, .1); background: #fff; color: var(--ink-2); font-family: inherit; font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background .15s, transform .12s var(--ease); }
+.gw-burst-btn:active { transform: scale(.97); background: var(--surface-2); }
+.gw-burst-card .gw-card-empty { margin-top: 6px; font-size: 10.5px; }

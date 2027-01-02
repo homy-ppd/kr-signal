@@ -32,8 +32,19 @@
      · 추후 업데이트할 때는 APP_VERSION 과 CHANGELOG 맨 앞 항목만 바꾸면
        이전 버전을 본 기존 사용자에게 자동으로 「업데이트 소식」이 뜬다.
      · 저장은 localStorage 뿐(DB 변경 0): kr_seen_app_ver · kr_onboarding_done · kr_onboarding_done_<uid> */
-  var APP_VERSION = '2027.01.06';
+  var APP_VERSION = '2027.01.07';
+  /* 초록이 마스코트(128px WebP data URI) — pages.yml 이 index.html·app.js·styles.css·data.json 만 복사하므로 인라인한다 */
+  var CHOROKI_AVA = 'data:image/webp;base64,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';
   var CHANGELOG = [
+    {
+      ver: '2027.01.07', title: '초록이 마스코트 · 1초 출발 비교 · 극악 신호등 성적표 · 1탭 돌발 제보',
+      items: [
+        { ico: '🤖', title: '초록이 마스코트 — 도우미 · 1초 출발 카드 · 한 줄 브리핑', desc: '초록불 도우미 버튼과 채팅, 지도 위 1초 출발 카드에 마스코트 「초록이」가 함께해요. 내 길에서는 실제 날씨와 신호 값으로 「초록이 한 줄 브리핑」을 보여 드려요.', go: 'trips', goLabel: '내 길 열기' },
+        { ico: '⚖️', title: '지금 vs 최적 출발 — 1초 비교 카드', desc: '지도 홈 위쪽에서 「지금 출발」과 「K초 뒤 출발(추천)」의 예상 신호 대기를 나란히 비교해요. 절약되는 초까지 한눈에 보여요.', go: 'map', goLabel: '지도 보기' },
+        { ico: '🔥', title: '우리 동네 극악 신호등 성적표 TOP 5', desc: '지금 불러온 지역에서 빨강 대기 시간이 가장 긴 보행신호 5곳을 뽑아 보여 드려요. 누르면 그 신호로 이동하고, 공유를 누르면 한 줄 문구가 복사돼요.', go: 'map', goLabel: '지도 보기' },
+        { ico: '🚨', title: '길 위 1탭 돌발 제보 — 신호 고장 · 공사 중 · 빙판·미끄럼', desc: '길 안내 HUD와 내 길 상세에서 돌발 상황을 한 번 눌러 문의 양식에 채워 넣어요. 자동으로 접수되지 않으니 확인 후 접수하기를 눌러 주세요.', go: 'trips', goLabel: '내 길 열기' }
+      ]
+    },
     {
       ver: '2027.01.06', title: '7일 출석 도장판 · 주간 3칸 미션 · 연속 초록불 콤보',
       items: [
@@ -7080,6 +7091,12 @@
   function fillAssistMsg(m, text, opts) {
     opts = opts || {};
     clearNode(m);
+    if (opts.loading && opts.ava !== false) {
+      m.classList.add('has-ava');
+      var av = document.createElement('img');
+      av.className = 'choroki msg-ava'; av.src = CHOROKI_AVA; av.alt = ''; av.setAttribute('aria-hidden', 'true');
+      m.appendChild(av);
+    }
     if (opts.badge) m.appendChild(ce('span', 'msg-badge ' + (opts.badge === 'AI 답변' ? 'ai' : 'basic'), opts.badge));
     m.appendChild(document.createTextNode(text));
     if (opts.note) m.appendChild(ce('span', 'msg-note', opts.note));
@@ -7095,6 +7112,7 @@
   function assistFill(el, text, opts) {
     if (!el) return null;
     el.classList.remove('loading');
+    el.classList.remove('has-ava');
     fillAssistMsg(el, text, opts || {});
     var box = $('assistMsgs');
     if (box) box.scrollTop = box.scrollHeight;
@@ -7258,7 +7276,7 @@
     document.body.classList.add('assist-open');
     updateAssistCtx();
     if (!$('assistMsgs').children.length) {
-      assistMsg('bot', '안녕하세요! 초록불 지도 도우미예요. 지역·신호·측정·출처·보행 안전에 대해 자유롭게 물어보세요. 아래 빠른 버튼을 눌러도 돼요.', { src: currentSourceText() });
+      assistMsg('bot', '안녕하세요! 초록불 지도 도우미 초록이예요. 지역·신호·측정·출처·보행 안전에 대해 자유롭게 물어보세요. 아래 빠른 버튼을 눌러도 돼요.', { src: currentSourceText() });
     }
   }
   function closeAssist() {
@@ -8028,7 +8046,7 @@
       return;
     }
     aiHelp.inflight = true;
-    var loadEl = assistMsg('bot', '답변을 준비하고 있어요…', { loading: true });
+    var loadEl = assistMsg('bot', '초록이가 계산 중…', { loading: true });
     aiHelpFetch(q, function (res) {
       aiHelp.inflight = false;
       if (res.ok) {
@@ -10016,6 +10034,120 @@
       card.setAttribute('data-pct', '');
     }
     updateMissionCard();   // 정복률과 같은 샤드·좌표 기준으로 오늘의 확인 전 신호 미션 카드를 갱신
+    renderWorstBoards();   // 같은 로드된 샤드 기준으로 극악 신호등 성적표 TOP 5 갱신
+  }
+  /* ─────────── 우리 동네 극악 신호등 성적표 (TOP 5 · 지금 불러온 샤드의 보행신호 빨강 대기 기준) ───────────
+     · conquestStats() 와 같은 ‘지금 메모리에 불러온 샤드’(desiredCodes ∩ shardCache + focusCode)만 본다.
+     · 보행신호(timer 또는 locked)만 대상 · 차량신호(vehicleLive) 제외 · 빨강 초는 getCfg(it).red 그대로(가짜 숫자 0).
+     · 정렬: 빨강 내림차순 → 같은 값이면 이름·ID 순. 상위 5곳. */
+  function worstBoardStats() {
+    var codes = [];
+    desiredCodes.forEach(function (c) { if (shardCache.has(c)) codes.push(c); });
+    if (focusCode && shardCache.has(focusCode) && codes.indexOf(focusCode) < 0) codes.push(focusCode);
+    var all = [], seen = {}, byCode = {};
+    codes.forEach(function (code) {
+      var sh = shardCache.get(code); if (!sh || !sh.items) return;
+      var cnt = 0;
+      for (var i = 0; i < sh.items.length; i++) {
+        var it = sh.items[i];
+        if (seen[it.id]) continue;
+        if (it.vehicleLive) continue;               // 자동차 신호는 보행신호가 아니다
+        if (!(it.timer || it.locked)) continue;     // 보행신호(timer)만
+        var cfg = getCfg(it);
+        var red = Math.round(cfg.red || 0);
+        if (!(red > 0)) continue;
+        seen[it.id] = 1; cnt++;
+        var b = gwBadgeOf(it);
+        all.push({
+          it: it, id: it.id, title: it.title || it.road || '횡단보도', road: it.road || '', region: it.region || '',
+          red: red, green: Math.round(cfg.green || 0), cls: b.cls, badge: b.label, state: itemState(it)
+        });
+      }
+      byCode[code] = cnt;
+    });
+    all.sort(function (a, b) {
+      if (b.red !== a.red) return b.red - a.red;
+      var ta = String(a.title), tb = String(b.title);
+      if (ta !== tb) return ta < tb ? -1 : 1;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    var primary = '';
+    if (focusCode && byCode[focusCode]) primary = focusCode;
+    if (!primary) { var best = 0; codes.forEach(function (c) { if (byCode[c] > best) { best = byCode[c]; primary = c; } }); }
+    if (!primary) primary = focusCode || (codes[0] || '');
+    var r = primary ? REGION_BY_CODE[primary] : null;
+    var regionName = r ? regionCleanLabel(r) : '';
+    var others = 0;
+    codes.forEach(function (c) { if (c !== primary) others++; });
+    if (others > 0) regionName += (regionName ? ' 외 ' : '') + others + '개 지역';
+    return { codes: codes, total: all.length, top: all.slice(0, 5), primary: primary, region: regionName };
+  }
+  function worstShareText(w) {
+    if (!w) return '';
+    var nm = String(w.title || '이 횡단보도').replace(/\s+/g, ' ').trim().slice(0, 24);
+    var tail = /신호등/.test(nm) ? '' : ' 신호등';
+    return nm + tail + ' 빨강 ' + w.red + '초 실화냐… 초록불 지도에서 확인';
+  }
+  function renderWorstBoards() {
+    var hosts = [$('worstNation'), $('worstNear')];
+    if (!hosts[0] && !hosts[1]) return;
+    var st = worstBoardStats();
+    hosts.forEach(function (host) {
+      if (!host) return;
+      clearNode(host);
+      host.setAttribute('data-total', String(st.total));
+      var card = ce('section', 'worst'); card.id = host.id + 'Card';
+      var head = ce('div', 'wr-head');
+      head.appendChild(ce('b', 'wr-title', '🔥 우리 동네 극악 신호등 TOP 5'));
+      head.appendChild(ce('span', 'wr-region', st.region || '지금 불러온 지역'));
+      card.appendChild(head);
+      if (!st.top.length) {
+        card.appendChild(ce('p', 'wr-empty', '지도를 동네 쪽으로 확대해 신호를 불러오면 빨강 대기가 가장 긴 보행신호 5곳을 뽑아 드려요.'));
+        host.appendChild(card);
+        return;
+      }
+      var ol = ce('ol', 'wr-list'); ol.setAttribute('role', 'list');
+      st.top.forEach(function (w, i) {
+        var li = ce('li', 'wr-row');
+        li.setAttribute('data-id', w.id); li.setAttribute('data-rank', String(i + 1)); li.setAttribute('data-red', String(w.red));
+        var main = ce('button', 'wr-main'); main.type = 'button'; main.setAttribute('data-worst-open', w.id);
+        main.setAttribute('aria-label', (i + 1) + '위 ' + w.title + ' · 빨강 ' + w.red + '초 · ' + w.badge + ' · 신호 상세 열기');
+        main.appendChild(ce('span', 'wr-rank' + (i < 3 ? ' top' : ''), (i + 1) + '위'));
+        var tx = ce('span', 'wr-tx');
+        var nm = ce('b', 'wr-name', w.title);
+        tx.appendChild(nm);
+        tx.appendChild(ce('span', 'wr-meta', '빨강 ' + w.red + '초 · 초록 ' + w.green + '초'));
+        main.appendChild(tx);
+        main.appendChild(ce('span', 'gw-badge ' + w.cls, w.badge));
+        li.appendChild(main);
+        var sh = ce('button', 'wr-share', '공유'); sh.type = 'button'; sh.setAttribute('data-worst-share', w.id);
+        sh.setAttribute('aria-label', w.title + ' 빨강 ' + w.red + '초 한 줄 공유 문구 복사');
+        li.appendChild(sh);
+        ol.appendChild(li);
+      });
+      card.appendChild(ol);
+      card.appendChild(ce('p', 'wr-note', '지금 불러온 지역의 보행신호 빨강 주기 기준 · 공공데이터 예시값과 주민 실측·실시간 값을 그대로 표시해요. 실제 횡단 전 신호등을 꼭 눈으로 확인하세요.'));
+      host.appendChild(card);
+    });
+  }
+  function onWorstBoardClick(e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var sh = t.closest('[data-worst-share]');
+    if (sh) {
+      var id1 = sh.getAttribute('data-worst-share'), w = null;
+      worstBoardStats().top.forEach(function (x) { if (x.id === id1) w = x; });
+      if (!w) { toast('성적표를 다시 불러왔어요 · 한 번 더 눌러 주세요'); return; }
+      copyText(worstShareText(w), function (ok) {
+        toast(ok ? '한 줄 문구를 복사했어요 · 어디든 붙여넣어 공유해 보세요' : '복사하지 못했어요');
+      });
+      return;
+    }
+    var op = t.closest('[data-worst-open]');
+    if (!op) return;
+    var id2 = op.getAttribute('data-worst-open');
+    if (itemById[id2]) selectItem(id2, { pan: true, snap: 'mid' });
+    else openSignalById(id2, { snap: 'mid' });
   }
   /* 정복률 게이지를 누르면 안내 + 측정 탭 유도 */
   function openConquestMeasure() {
@@ -11625,6 +11757,7 @@
     return base + ' → 날씨 보정 ' + eff + ' m/s (-' + w.pct + '%) · ' + w.label + ' ' + w.tempTxt;
   }
   function gwOnWeatherChange() {
+    GW._brief = null;   // 날씨가 바뀌면 초록이 한 줄 브리핑을 바로 다시 계산한다
     if (sheetMode === 'trips') { if (GW.view === 'detail') gwUpdateDetailLive(Date.now(), true); else gwUpdateListSummaries(Date.now(), true); }
     var sub = $('gwWxPaceSub'); if (sub) { sub._t = gwWxPaceText(); sub.textContent = sub._t; }
     gwPaintFieldBox();
@@ -11804,6 +11937,99 @@
     if (w && w.ok) wx = w.icon + ' ' + w.tempTxt + ((GW.wxpace && w.factor < 1) ? ' · 속도-' + w.pct + '%' : '');
     return { main: main, wx: wx };
   }
+  /* ─────────── 지금 vs 최적 출발 1초 비교 카드 (Citymapper식) ───────────
+     · 실제 그린 웨이브 계산(gwTiming → gwOptimize)만 사용 · 지어낸 숫자 0
+     · 왼쪽: 지금 출발 → 예상 신호 대기 / 오른쪽: K초 뒤 출발(추천) → 예상 신호 대기 · 절약 -X초! */
+  function gwWaitText(sec) {
+    var s = Math.max(0, Math.round(sec || 0));
+    if (s < 60) return s + '초';
+    var m = Math.floor(s / 60), r = s % 60;
+    return m + '분' + (r ? ' ' + r + '초' : '');
+  }
+  function gwCompareRoute() {
+    var r = gwQuickRoute();
+    if (r) return r;
+    if (GW.preview && GW.preview.signals && GW.preview.signals.length) return GW.preview;
+    return null;
+  }
+  function gwCompareState(q) {
+    var r = gwCompareRoute();
+    if (!r) return null;
+    if (q && q.r === r && q.ready && q.noSig) return { r: r, ready: true, noSig: true };
+    var timing, opt;
+    if (q && q.r === r && q.ready && q.opt && q.timing) { timing = q.timing; opt = q.opt; }
+    else {
+      timing = gwTiming(r);
+      if (!timing.items.length) return { r: r, ready: true, noSig: true };
+      if (!timing.allResolved) return { r: r, ready: false };
+      opt = gwOptimize(timing, Date.now());
+      if (!opt) return { r: r, ready: false };
+    }
+    var n = timing.items.length, live = 0, measured = 0, example = 0;
+    timing.items.forEach(function (t) {
+      var b = gwBadgeOf(t.it);
+      if (b.cls === 'live') live++; else if (b.cls === 'measured') measured++; else example++;
+    });
+    return {
+      r: r, ready: true, n: n, timing: timing, opt: opt,
+      nowWait: opt.now.waitSec, bestWait: opt.best.waitSec, bestD: opt.best.d,
+      nowPassed: opt.now.passed, bestPassed: opt.best.passed,
+      save: gwSavedWaitForRoute(r),   /* gwSavedWaitForRoute 와 같은 공식(지금 대기 − 최적 대기 · 0 이상)을 그대로 재사용 */
+      live: live, measured: measured, example: example, at: Date.now()
+    };
+  }
+  function gwComparePaint(q) {
+    var card = $('gwCompare'); if (!card) return null;
+    if (!sheetOpen || sheetMode !== 'home') return null;
+    var st = gwCompareState(q);
+    if (!st || st.noSig) { if (!card.hidden) card.hidden = true; return st; }
+    if (card.hidden) card.hidden = false;
+    var name = String(st.r.name || '내 길').replace(/\s+/g, ' ').slice(0, 18);
+    setText($('gwCmpRoute'), name);
+    var cellB = $('gwCmpBestCell'), subB = $('gwCmpBestSub');
+    if (!st.ready) {
+      setText($('gwCmpNowWait'), '…');
+      setText($('gwCmpNowSub'), '신호 계산 중…');
+      setText($('gwCmpBestLab'), '최적 출발');
+      setText($('gwCmpBestWait'), '…');
+      setText(subB, '');
+      if (cellB) cellB.className = 'gwcmp-cell best';
+      if (subB) subB.className = 'gwcmp-sub';
+      setText($('gwCmpFoot'), '신호 정보를 불러오는 중이에요');
+      card.setAttribute('aria-label', name + ' 지금 출발과 최적 출발 비교 · 신호 계산 중');
+      return st;
+    }
+    var save = st.save || 0, bestFirst = st.bestD > 0;
+    setText($('gwCmpNowWait'), gwWaitText(st.nowWait));
+    setText($('gwCmpNowSub'), '예상 신호 대기 · ' + st.n + '곳 중 ' + st.nowPassed + '곳 통과');
+    if (bestFirst) {
+      setText($('gwCmpBestLab'), st.bestD + '초 뒤 출발 · 추천 ✨');
+      setText($('gwCmpBestWait'), gwWaitText(st.bestWait));
+      setText(subB, save > 0 ? ('절약 -' + save + '초!') : ('대기 ' + gwWaitText(st.bestWait)));
+      if (cellB) cellB.className = 'gwcmp-cell best on' + (save > 0 ? '' : ' zero');
+    } else {
+      setText($('gwCmpBestLab'), '지금 출발이 최적 ✨');
+      setText($('gwCmpBestWait'), gwWaitText(st.bestWait));
+      setText(subB, '절약 0초 · ' + st.n + '곳 중 ' + st.bestPassed + '곳 통과');
+      if (cellB) cellB.className = 'gwcmp-cell best on zero';
+    }
+    if (subB) subB.className = 'gwcmp-sub' + (bestFirst && save > 0 ? ' save' : '');
+    var badges = [];
+    if (st.live) badges.push('실시간 ' + st.live);
+    if (st.measured) badges.push('보정됨 ' + st.measured);
+    if (st.example) badges.push('예시 ' + st.example);
+    setText($('gwCmpFoot'), '신호 ' + st.n + '곳 · ' + badges.join(' · ') + ' · 그린 웨이브 예상');
+    GW._cmpPaint = { at: Date.now(), route: name, nowWait: Math.round(st.nowWait), bestWait: Math.round(st.bestWait), bestD: st.bestD, save: st.save || 0, n: st.n, nowPassed: st.nowPassed, bestPassed: st.bestPassed, live: st.live, measured: st.measured, example: st.example };
+    card.setAttribute('aria-label', name + ' · 지금 출발 예상 대기 ' + gwWaitText(st.nowWait) + ', ' + (bestFirst ? st.bestD + '초 뒤 출발 추천, 예상 대기 ' + gwWaitText(st.bestWait) + (save > 0 ? ', ' + save + '초 절약' : '') : '지금 출발이 최적') + ' · 내 길 상세 열기');
+    return st;
+  }
+  function gwCompareOpen() {
+    var r = gwCompareRoute(); if (!r) return false;
+    if (r.preview) { GW.view = 'detail'; GW.selectedId = null; gwOpenTripsSheet(); return true; }
+    gwOpenTripsSheet();
+    gwOpenRoute(r.id);
+    return true;
+  }
   function gwQuickSync(force) {
     var wrap = $('gwTop'); if (!wrap) return;
     var allowed = sheetOpen && sheetMode === 'home' && !GW.nav && !GW.pick && !assistOpen && sheetSnap !== 'full'
@@ -11833,6 +12059,7 @@
       } else chip.hidden = true;
     }
     var q = gwQuickCompute();
+    gwComparePaint(q);
     var card = $('gwQuickCard'), mini = $('gwQuickExpand');
     var hasQ = !!(q && (q.ready || q.r));
     if (card && mini) {
@@ -12125,6 +12352,101 @@
     else { GW.view = 'list'; gwBuildList(body); }
     updateScrollFade();
   }
+  /* ─────────── 초록이 한 줄 브리핑 (실제 로드된 날씨·신호 값만 사용 · 과장·환각 금지) ───────────
+     · 날씨: GW.weather(Open-Meteo) 실제 값 · 신호: gwTiming/gwOptimize/getCfg(it).red 실제 값
+     · 아무 값도 없으면 지어내지 않고 “불러오면 알려드릴게요” 라고 말한다. */
+  var CHOROKI_ORD = ['첫', '두', '세', '네', '다섯', '여섯'];
+  function chorokiBrief() {
+    var w = GW.weather, wOk = !!(w && w.ok);
+    var r = gwCompareRoute();
+    var timing = null, opt = null, items = [], longest = null, live = 0, measured = 0, example = 0;
+    if (r) {
+      timing = gwTiming(r);
+      items = timing.items;
+      if (timing.allResolved && items.length) {
+        opt = gwOptimize(timing, Date.now());
+        items.forEach(function (t, i) {
+          var b = gwBadgeOf(t.it);
+          if (b.cls === 'live') live++; else if (b.cls === 'measured') measured++; else example++;
+          if (!t.it) return;
+          var red = Math.round(getCfg(t.it).red || 0);
+          if (!longest || red > longest.red) longest = { red: red, idx: i, name: t.sig.title || t.it.title || '신호' };
+        });
+      }
+    }
+    var text = '', basis = [];
+    var severe = wOk && !!w.severe;
+    if (severe) {
+      var pct = w.pct || 0;
+      if (w.snow) text = '눈이 와요 · 길이 미끄러우니 평소보다 ' + pct + '% 천천히, 조금 일찍 나가요!';
+      else if (w.rain) text = '비 오니 조금 서두르세요! 걸음이 ' + pct + '% 느려져요';
+      else if (w.wind) text = '바람이 세요 · 조금 서두르세요! 걸음이 ' + pct + '% 느려져요';
+      else if (w.cold) text = '한파예요 · 조금 서두르세요! 걸음이 ' + pct + '% 느려져요';
+      else if (w.hot) text = '더위예요 · 그늘에서 쉬어 가며 걸어요';
+      else text = w.chipTxt + ' · ' + w.tip;
+      if (opt && opt.best.d > 0) text += ' · ' + opt.best.d + '초 뒤 출발하면 대기가 ' + gwWaitText(opt.best.waitSec) + '예요';
+      basis.push(w.label + ' ' + w.tempTxt + (pct ? ' · 속도 -' + pct + '%' : ''));
+    } else if (opt) {
+      var n = items.length;
+      var others = 0, oc = 0;
+      items.forEach(function (t, i) { if (i !== longest.idx && t.it) { others += Math.round(getCfg(t.it).red || 0); oc++; } });
+      var avgOthers = oc ? others / oc : 0;
+      var ord = CHOROKI_ORD[longest.idx] || (longest.idx + 1 + '');
+      if (longest.red >= 80 && (oc === 0 || longest.red >= avgOthers * 1.15)) {
+        text = '오늘 ' + ord + ' 번째 신호가 좀 길어요! (빨강 ' + longest.red + '초)';
+      } else if (opt.best.d > 0) {
+        text = '지금 나가면 ' + gwWaitText(opt.now.waitSec) + ' 기다려요 · ' + opt.best.d + '초 뒤 출발하면 ' + gwWaitText(opt.best.waitSec) + '!';
+      } else if (opt.best.passed === n) {
+        text = '지금 출발하면 ' + n + '곳 모두 초록불이에요! 바로 나가요';
+      } else {
+        text = '지금 출발하면 ' + n + '곳 중 ' + opt.best.passed + '곳 초록불 · 대기 ' + gwWaitText(opt.best.waitSec);
+      }
+      if (wOk) basis.push(w.label + ' ' + w.tempTxt);
+      var b2 = [];
+      if (live) b2.push('실시간 ' + live);
+      if (measured) b2.push('보정됨 ' + measured);
+      if (example) b2.push('예시 ' + example);
+      basis.push('신호 ' + n + '곳(' + b2.join(' · ') + ')');
+    } else if (wOk) {
+      text = w.icon + ' ' + w.chipTxt + ' · ' + w.tip;
+      basis.push(w.label + ' ' + w.tempTxt + ' · ' + w.chipTxt);
+    } else {
+      text = '날씨와 내 길 신호를 불러오면 오늘 나가기 좋은 시각을 한 줄로 알려드릴게요';
+    }
+    return { text: text, basis: basis.length ? ('근거 · ' + basis.join(' · ')) : '근거 · 불러온 값 없음' };
+  }
+  function chorokiBriefCached(now) {
+    var c = GW._brief;
+    if (c && (now - c.at) < 800) return c;
+    var b = chorokiBrief();
+    GW._brief = { at: now, text: b.text, basis: b.basis };
+    return GW._brief;
+  }
+  function gwBuildBriefCard() {
+    var b = chorokiBrief();
+    var card = ce('section', 'gw-card chkb'); card.id = 'chorokiBrief';
+    var row = ce('div', 'chkb-row');
+    var av = document.createElement('img'); av.className = 'choroki chkb-ava'; av.src = CHOROKI_AVA; av.alt = ''; av.setAttribute('aria-hidden', 'true');
+    row.appendChild(av);
+    var tx = ce('div', 'chkb-tx');
+    tx.appendChild(ce('b', 'chkb-name', '초록이 한 줄 브리핑'));
+    var p = ce('p', 'chkb-line', b.text); p.id = 'chorokiBriefTxt';
+    tx.appendChild(p);
+    row.appendChild(tx);
+    card.appendChild(row);
+    var bs = ce('span', 'chkb-basis', b.basis); bs.id = 'chorokiBriefBasis';
+    card.appendChild(bs);
+    return card;
+  }
+  function gwPaintBrief() {
+    var el = $('chorokiBriefTxt'), hb = $('gwHeroBriefTxt');
+    if (!el && !hb) return;
+    var b = chorokiBriefCached(Date.now());
+    if (el && el._t !== b.text) { el._t = b.text; el.textContent = b.text; }
+    if (hb && hb._t !== b.text) { hb._t = b.text; hb.textContent = b.text; }
+    var bs = $('chorokiBriefBasis');
+    if (bs && bs._t !== b.basis) { bs._t = b.basis; bs.textContent = b.basis; }
+  }
   function gwBuildWxRow() {
     var w = GW.weather;
     var row = ce('div', 'gw-wx-row' + (w && w.ok && w.severe ? ' warn' : ''));
@@ -12146,6 +12468,7 @@
   }
   function gwBuildList(body) {
     if (!GW.places.length && !GW.routes.length) { body.appendChild(gwBuildEmpty()); return; }
+    body.appendChild(gwBuildBriefCard());
     body.appendChild(gwBuildWxRow());
     body.appendChild(gwBuildSavedCard());
     body.appendChild(gwBuildPaceCard());
@@ -12281,6 +12604,7 @@
     return card;
   }
   function gwUpdateListSummaries(now) {
+    gwPaintBrief();
     var els = document.querySelectorAll('[data-gw-sum]');
     if (!els.length) return;
     for (var i = 0; i < els.length; i++) {
@@ -12808,6 +13132,14 @@
     hero.appendChild(gwBtn('gw-start-now', '지금 바로 출발하기 →', function () { var rr = gwActiveRoute(); if (rr) gwStartGuidance(rr, false); }, { id: 'gwStartNow' }));
     var meta = ce('div', 'gwh-meta'); meta.id = 'gwHeroMeta'; hero.appendChild(meta);
     var notes = ce('div', 'gwh-notes'); notes.id = 'gwHeroNotes'; hero.appendChild(notes);
+    /* 초록이 한 줄 브리핑 (실제 날씨·신호 값 기준) */
+    var brfB = chorokiBrief();
+    var brf = ce('div', 'gwh-brief'); brf.id = 'gwHeroBrief';
+    var bav = document.createElement('img'); bav.className = 'choroki gwh-brief-ava'; bav.src = CHOROKI_AVA; bav.alt = ''; bav.setAttribute('aria-hidden', 'true');
+    brf.appendChild(bav);
+    var btx = ce('span', 'gwh-brief-t', brfB.text); btx.id = 'gwHeroBriefTxt'; btx._t = brfB.text;
+    brf.appendChild(btx);
+    hero.appendChild(brf);
     body.appendChild(hero);
 
     var altCard = (r.alts && r.alts.length > 1) ? gwBuildAltCard(r) : null;
@@ -12815,6 +13147,7 @@
 
     body.appendChild(gwBuildPaceCard());
     body.appendChild(gwBuildAlertCard());
+    body.appendChild(gwBuildBurstCard());
     body.appendChild(gwBuildFieldCard());
 
     var tlCard = ce('section', 'gw-card gw-tl-card');
@@ -12865,6 +13198,54 @@
         if (box && gwActiveRoute() === r) gwPaintAiInto(box, r);
       });
     }
+  }
+  /* ─────────── Waze식 길 위 1탭 돌발 제보 (신호 고장 · 공사 중 · 빙판·미끄럼) ───────────
+     · DB 변경 0: 기존 support_tickets 폼(오류·수정 문의)을 프리필 상태로 열기만 한다(자동 제출 0).
+     · ticket_type 은 기존 check 제약의 5종 중 가장 가까운 값만 사용한다(새 유형을 만들지 않는다).
+     · 비로그인 → 기존 로그인 모달 게이트(requireLoginForEdit) · 전화·이메일·링크 차단은 moderateText 그대로. */
+  var BURST_REPORTS = {
+    fail: { key: 'fail', label: '신호 고장', ico: '🚨', type: '시간 오차', prefix: '[돌발: 신호 고장] ', hint: '예: 횡단보도 신호등이 아예 켜지지 않아요' },
+    work: { key: 'work', label: '공사 중', ico: '🚧', type: '신호 위치·누락', prefix: '[돌발: 공사 중] ', hint: '예: 공사로 횡단보도가 임시로 막혀 있어요' },
+    ice: { key: 'ice', label: '빙판·미끄럼', ico: '❄️', type: '기능 건의', prefix: '[돌발: 빙판·미끄럼] ', hint: '예: 횡단보도에 얼음이 얼어 미끄러워요' }
+  };
+  function gwBurstRow(cls) {
+    var row = ce('div', cls || 'gw-burst-row');
+    row.setAttribute('role', 'group'); row.setAttribute('aria-label', '돌발 제보 1탭');
+    ['fail', 'work', 'ice'].forEach(function (k) {
+      var b = BURST_REPORTS[k];
+      var btn = ce('button', 'gw-burst-btn', b.ico + ' ' + b.label);
+      btn.type = 'button'; btn.setAttribute('data-burst', k);
+      btn.setAttribute('aria-label', '돌발 제보 · ' + b.label + ' 문의 양식 열기');
+      row.appendChild(btn);
+    });
+    return row;
+  }
+  function gwBuildBurstCard() {
+    var card = ce('section', 'gw-card gw-burst-card'); card.id = 'gwBurstCard';
+    var head = ce('div', 'gw-card-head');
+    head.appendChild(ce('b', '', '🚨 길 위 돌발 제보'));
+    head.appendChild(ce('span', 'gw-card-sub', '1탭으로 문의 양식 열기 · 자동 접수 안 돼요'));
+    card.appendChild(head);
+    card.appendChild(gwBurstRow('gw-burst-row'));
+    card.appendChild(ce('p', 'gw-card-empty', '로그인 후 접수 · 신호 고장·공사·빙판을 고르면 문의 양식에 내용이 미리 채워져요. 확인 후 「접수하기」를 눌러야 전송돼요.'));
+    return card;
+  }
+  function burstReport(kind) {
+    var b = BURST_REPORTS[kind]; if (!b) return false;
+    if (!isLoggedIn()) { requireLoginForEdit('돌발 제보는 로그인 후 접수할 수 있어요 · 자동으로 보내지 않아요'); return false; }
+    openAssist();
+    openTicketForm(b.type, b.prefix);
+    setText($('asTicketTitle'), '돌발 제보 · ' + b.label);
+    var desc = $('asTicketDesc');
+    if (desc) {
+      desc.placeholder = b.hint;
+      desc.setAttribute('data-burst', kind);
+      desc.setAttribute('data-burst-base', b.prefix);
+    }
+    var form = $('assistTicket');
+    if (form && form.scrollIntoView) { try { form.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+    toast('‘' + b.label + '’ 돌발 제보를 채워 두었어요 · 확인 후 접수하기를 눌러 주세요');
+    return true;
   }
   function gwBuildAlertCard() {
     var card = ce('section', 'gw-card gw-alert-card');
@@ -12988,6 +13369,7 @@
       else paceTxt += ' · 날씨 보정 꺼짐';
     }
     setText($('gwHeroPace'), paceTxt);
+    gwPaintBrief();
     var rb = $('gwRoadBadge');
     if (rb) {
       var rbt = gwRouteBadgeText(r);
@@ -13538,6 +13920,16 @@
     on($('nhVoice'), 'click', gwToggleVoice);
     on($('nhVib'), 'click', gwToggleVib);
     on($('gwQuickGo'), 'click', gwQuickStart);
+    on($('gwCompare'), 'click', gwCompareOpen);
+    ['worstNation', 'worstNear'].forEach(function (id) { on($(id), 'click', onWorstBoardClick); });
+    on($('navHud'), 'click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-burst]') : null;
+      if (b) burstReport(b.getAttribute('data-burst'));
+    });
+    on($('tripsBody'), 'click', function (e) {
+      var b = e.target && e.target.closest ? e.target.closest('[data-burst]') : null;
+      if (b) burstReport(b.getAttribute('data-burst'));
+    });
     on($('gwQuickFold'), 'click', function () { gwQuickFoldToggle(true); });
     on($('gwQuickExpand'), 'click', function () { gwQuickFoldToggle(false); });
     on($('gwWxChip'), 'click', function () {
@@ -14146,7 +14538,8 @@
     },
     openMission: function () { return openMissionTarget(); },
     ticketForm: function () {
-      return { open: !$('assistTicket').hidden, type: $('asTicketType').value, desc: $('asTicketDesc').value, ctx: $('asTicketCtx').textContent };
+      var d = $('asTicketDesc');
+      return { open: !$('assistTicket').hidden, type: $('asTicketType').value, desc: d.value, ctx: $('asTicketCtx').textContent, title: $('asTicketTitle') ? $('asTicketTitle').textContent : '', placeholder: d ? d.placeholder : '', burst: d ? (d.getAttribute('data-burst') || '') : '' };
     },
     guide: function () { return guideState(); },
     openWhatsNew: function () { openWhatsNew(); return true; },
@@ -14159,6 +14552,52 @@
     search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); },
     signalCode: function (raw) { return extractSignalCode(raw); },
     jumpSignalCode: function (id) { return jumpToSignalCode(id); },
+    /* 초록이 마스코트 · 1초 비교 카드 · 극악 신호등 성적표 · 1탭 돌발 제보 검증용 훅 */
+    choroki: function () {
+      var b = chorokiBrief();
+      var imgs = document.querySelectorAll('img.choroki'), list = [];
+      for (var i = 0; i < imgs.length; i++) {
+        var im = imgs[i];
+        list.push({ cls: String(im.className), ok: !!(im.complete && im.naturalWidth > 0), w: im.naturalWidth, h: im.naturalHeight, srcLen: String(im.src || '').length, shown: !!(im.offsetParent !== null) });
+      }
+      var load = document.querySelector('#assistMsgs .msg.loading.has-ava');
+      return {
+        brief: b,
+        listBrief: $('chorokiBriefTxt') ? $('chorokiBriefTxt').textContent : '',
+        basis: $('chorokiBriefBasis') ? $('chorokiBriefBasis').textContent : '',
+        heroBrief: $('gwHeroBriefTxt') ? $('gwHeroBriefTxt').textContent : '',
+        greeting: $('assistMsgs') && $('assistMsgs').firstChild ? $('assistMsgs').firstChild.textContent.slice(0, 120) : '',
+        loading: load ? load.textContent : '',
+        hasBtnAva: !!document.querySelector('#assistBtn img.choroki'),
+        hasHeadAva: !!document.querySelector('#assistPanel .as-head img.choroki'),
+        hasQuickAva: !!document.querySelector('#gwQuickGo img.choroki'),
+        imgs: list
+      };
+    },
+    compare: function () {
+      var st = gwCompareState(); if (!st) return null;
+      return { ready: !!st.ready, noSig: !!st.noSig, route: st.r ? st.r.name : '', n: st.n || 0, nowWait: st.nowWait == null ? null : Math.round(st.nowWait), bestWait: st.bestWait == null ? null : Math.round(st.bestWait), bestD: st.bestD == null ? null : st.bestD, optBestD: st.opt ? st.opt.best.d : null, save: st.save == null ? null : st.save, nowPassed: st.nowPassed, bestPassed: st.bestPassed, live: st.live || 0, measured: st.measured || 0, example: st.example || 0 };
+    },
+    compareUi: function () {
+      var c = $('gwCompare');
+      return { hidden: c ? !!c.hidden : null, route: $('gwCmpRoute') ? $('gwCmpRoute').textContent : '', nowWait: $('gwCmpNowWait') ? $('gwCmpNowWait').textContent : '', nowSub: $('gwCmpNowSub') ? $('gwCmpNowSub').textContent : '', bestLab: $('gwCmpBestLab') ? $('gwCmpBestLab').textContent : '', bestWait: $('gwCmpBestWait') ? $('gwCmpBestWait').textContent : '', bestSub: $('gwCmpBestSub') ? $('gwCmpBestSub').textContent : '', bestCls: $('gwCmpBestCell') ? $('gwCmpBestCell').className : '', bestSubCls: $('gwCmpBestSub') ? $('gwCmpBestSub').className : '', foot: $('gwCmpFoot') ? $('gwCmpFoot').textContent : '', aria: c ? (c.getAttribute('aria-label') || '') : '', rect: c ? (function () { var b = c.getBoundingClientRect(); return { w: Math.round(b.width), h: Math.round(b.height), top: Math.round(b.top), bottom: Math.round(b.bottom) }; })() : null };
+    },
+    openCompare: function () { return gwCompareOpen(); },
+    comparePainted: function () { return GW._cmpPaint || null; },
+    worst: function () { return worstBoardStats(); },
+    worstUi: function (which) {
+      var host = $(which === 'near' ? 'worstNear' : 'worstNation');
+      if (!host) return null;
+      var rows = [], els = host.querySelectorAll('.wr-row');
+      for (var i = 0; i < els.length; i++) {
+        var m = els[i].querySelector('.wr-main'), sh = els[i].querySelector('.wr-share');
+        rows.push({ rank: els[i].getAttribute('data-rank'), id: els[i].getAttribute('data-id'), red: els[i].getAttribute('data-red'), text: m ? m.textContent : '', share: sh ? sh.textContent : '', shareLabel: sh ? sh.getAttribute('aria-label') : '' });
+      }
+      return { total: host.getAttribute('data-total'), region: host.querySelector('.wr-region') ? host.querySelector('.wr-region').textContent : '', title: host.querySelector('.wr-title') ? host.querySelector('.wr-title').textContent : '', rows: rows, empty: host.querySelector('.wr-empty') ? host.querySelector('.wr-empty').textContent : '', note: host.querySelector('.wr-note') ? host.querySelector('.wr-note').textContent : '', shown: !!(host.offsetParent !== null) };
+    },
+    worstShareText: function (id) { var w = null; worstBoardStats().top.forEach(function (x) { if (x.id === id) w = x; }); return worstShareText(w); },
+    burst: function (kind) { return burstReport(kind); },
+    burstTypes: function () { var out = []; Object.keys(BURST_REPORTS).forEach(function (k) { var b = BURST_REPORTS[k]; out.push({ key: k, label: b.label, type: b.type, prefix: b.prefix }); }); return out; },
     gw: gwDebugApi
   };
 })();
