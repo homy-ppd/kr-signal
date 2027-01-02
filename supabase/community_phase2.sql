@@ -194,7 +194,7 @@ grant select, insert, delete on table public.trust_endorsements to authenticated
 drop policy if exists "trust_endorsements_select_own" on public.trust_endorsements;
 create policy "trust_endorsements_select_own"
   on public.trust_endorsements for select to authenticated
-  using (endorser_id = auth.uid() or target_user_id = auth.uid());
+  using (endorser_id = auth.uid() or target_user_id = auth.uid() or public.is_admin());
 
 drop policy if exists "trust_endorsements_insert_own" on public.trust_endorsements;
 create policy "trust_endorsements_insert_own"
