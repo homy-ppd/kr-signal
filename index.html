@@ -64,6 +64,7 @@
         <div class="tb-actions" id="tbActions">
           <button type="button" id="assistBtn" class="tb-icon ai" aria-label="AI 도우미 열기" aria-haspopup="dialog" aria-expanded="false" aria-controls="assistPanel" title="AI 도우미">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l1.9 5.3 5.3 1.9-5.3 1.9L12 17.6l-1.9-5.3-5.3-1.9 5.3-1.9L12 3.2Z"/><path d="M18.6 15.2l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8.8-2.1Z"/></svg>
+            <span id="assistBtnBadge" class="tb-badge red" aria-label="안 읽은 문의 답장" hidden></span>
           </button>
           <button type="button" id="infoBtn" class="tb-icon info" aria-label="데이터·출처 안내" aria-haspopup="dialog" aria-expanded="false" aria-controls="infoPop" title="데이터·출처 안내">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.8"/><path d="M12 10.6v5"/><circle cx="12" cy="7.7" r="1" fill="currentColor" stroke="none"/></svg>
@@ -191,6 +192,7 @@
     <button type="button" data-q="wizard">풀 사이클 맞추는 법</button>
     <button type="button" data-q="lock">실시간 API 잠금 이유</button>
     <button type="button" data-q="ticket" class="as-ticket-btn">오류·수정 문의</button>
+    <button type="button" data-q="mytickets" id="assistMyTkBtn" class="as-my-tk-btn">내 문의<span id="assistMyTkBadge" class="as-q-badge" aria-label="안 읽은 문의 답장" hidden></span></button>
   </div>
   <form id="assistTicket" class="as-ticket-form" hidden novalidate>
     <div class="as-tf-head">
@@ -331,6 +333,15 @@
       <button type="button" id="myActFav"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.3l2.66 5.66 6.14.76-4.54 4.23 1.19 6.07L12 16.98l-5.45 3.04 1.19-6.07L3.2 9.72l6.14-.76z"/></svg></span>즐겨찾기</button>
       <button type="button" id="myActAsk"><span class="ma-ico"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 5.4h14.8a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H10l-4.4 3.2v-3.2H4.6A1.6 1.6 0 0 1 3 15.2V7a1.6 1.6 0 0 1 1.6-1.6Z"/></svg></span>문의·제보</button>
     </div>
+    <!-- 내 문의: 보낸 문의 상태 · 운영팀 답장 알림 · 수정 · 삭제 -->
+    <section id="myTicketsCard" class="my-tk" aria-label="내 문의">
+      <div class="my-tk-head">
+        <b>내 문의</b>
+        <span id="myTkBadge" class="tk-count" aria-label="안 읽은 문의 답장" hidden></span>
+        <span id="myTkSub" class="my-tk-sub">보낸 문의와 운영팀 답장</span>
+      </div>
+      <div id="myTicketsList" class="tk-list"></div>
+    </section>
     <button type="button" class="my-notice" id="myNoticeBtn" aria-haspopup="dialog"><b>공지</b><span>서울 보행신호 실시간 연동 · 도보 판정·5초 전 알림 추가</span><svg class="mn-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
     <div class="my-sec"><b>자주 건너는 곳</b><button type="button" id="myMoreFav">전체 보기</button></div>
     <div id="myFavs" class="my-favs"></div>
@@ -525,6 +536,7 @@
   <button type="button" id="btabMy" class="btab" data-btab="my" data-auth="out" aria-label="로그인">
     <span class="btab-ico" id="myTabAva" aria-hidden="true"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20.2c.8-3.4 3.6-5.4 7.2-5.4s6.4 2 7.2 5.4"/></svg></span>
     <span class="btab-lab" id="myTabLab">로그인</span>
+    <span id="btabMyBadge" class="btab-badge red" aria-label="안 읽은 문의 답장" hidden></span>
   </button>
 </nav>
 
@@ -566,6 +578,7 @@
     <button type="button" id="nmClose" class="lm-close" aria-label="공지 닫기"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <h2 id="nmTitle" class="nm-title">공지사항</h2>
     <ul class="nm-list">
+      <li><b>내 문의 · 답장 알림</b><span>보낸 문의는 MY 탭의 ‘내 문의’에서 상태를 확인하고, 접수 직후에는 답장이 없을 때 내용을 고치거나 지울 수 있어요. 운영팀 답장이 오면 빨간 배지와 알림으로 알려드려요.</span></li>
       <li><b>내 댓글 수정·삭제</b><span>내가 남긴 현장 제보를 MY 탭의 ‘내 댓글 목록’이나 신호 상세 댓글에서 바로 고치고 지울 수 있어요.</span></li>
       <li><b>서울 보행신호 실시간 연동</b><span>지금 보고 있는 서울 교차로의 실시간 보행신호를 확인할 수 있어요. 실제 횡단 전 신호등을 꼭 눈으로 확인하세요.</span></li>
       <li><b>도보 판정 · 5초 전 알림 추가</b><span>신호까지 걸어서 건널 수 있는지 판정하고, 신호가 바뀌기 5초 전에 미리 알려드려요.</span></li>

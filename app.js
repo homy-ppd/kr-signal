@@ -34,7 +34,7 @@
   var LS = {
     profile: 'kr_profile', favs: 'kr_favs', cfg: 'kr_cfg_', cmt: 'kr_cmt_',
     act: 'kr_act', tickets: 'kr_tickets', reports: 'kr_crep_', meta: 'kr_sigmeta',
-    posProp: 'kr_pos_prop'
+    posProp: 'kr_pos_prop', tkRead: 'kr_tk_read'
   };
   var VIS = { live: '#03C75A', stale: '#F59E0B', measured: '#03C75A', example: '#8B95A1', nosig: '#C4CCD4', demo: '#4E5968' };
 
@@ -1897,7 +1897,7 @@
     var prev = sheetMode;
     if (posMode && mode !== 'detail') closePosPropose(true);
     sheetMode = mode;
-    if (prev !== mode) { cmtEdit = null; cmtEditErr = ''; cmtDel = null; commentNotice = ''; }
+    if (prev !== mode) { cmtEdit = null; cmtEditErr = ''; cmtDel = null; commentNotice = ''; tkEdit = null; tkEditErr = ''; tkDel = null; tkNotice = ''; }
     var home = $('sheetHome'), saved = $('sheetSaved'), detail = $('sheetDetail'), mine = $('sheetMy'), sub = $('sheetSub'), trips = $('sheetTrips');
     if (home) home.hidden = mode !== 'home';
     if (saved) saved.hidden = mode !== 'saved';
@@ -3284,6 +3284,549 @@
     });
   }
 
+  /* ─────────── 내 문의 (support_tickets) — 조회 · 수정 · 삭제 · 운영팀 답장 알림 ───────────
+     · 로그인한 본인 문의만 읽는다(user_id = auth.user.id · RLS support_tickets_select_own).
+     · 수정 · 삭제는 support_tickets_self_service_and_replies.sql 적용 후 열린다.
+       컬럼/권한이 아직 없으면(42703 · 42501 등) 목록은 그대로 보여 주고 안내 문구로 부드럽게 막는다.
+     · 운영팀 답장 읽음(user_reply_read_at)이 실패하면 이 기기 localStorage(LS.tkRead)에 읽음 시각을 보관한다. */
+  var TICKETS_SQL_NOTICE = '답장·수정·삭제 기능은 DB 업데이트 후 열려요';
+  var TICKET_FULL_COLS = 'ticket_no,ticket_type,description,signal_id,region,status,created_at,updated_at,admin_reply,admin_replied_at,user_reply_read_at';
+  var TICKET_BASE_COLS = 'ticket_no,ticket_type,description,signal_id,region,status,created_at';
+  var TICKET_TYPES = ['신호 위치·누락', '시간 오차', 'API 잠금 신호 오류', '댓글·악용 신고', '기능 건의'];
+  var TICKET_STATUS = {
+    open: { cls: 'open', label: '접수' },
+    in_review: { cls: 'review', label: '처리 중' },
+    resolved: { cls: 'done', label: '완료' },
+    closed: { cls: 'closed', label: '종료' }
+  };
+  var myTickets = [], myTicketsLoaded = false, myTicketsLoading = false, myTicketsAt = 0, myTicketsNeedSql = false, myTicketsErr = false, myTicketsUser = '';
+  var tkEdit = null, tkEditErr = '', tkDel = null, tkNotice = '', tkBusy = false, tkLocalRead = null;
+
+  function tkReadMap() {
+    if (!tkLocalRead || typeof tkLocalRead !== 'object') {
+      var o = readJson(LS.tkRead, {});
+      tkLocalRead = (o && typeof o === 'object') ? o : {};
+    }
+    return tkLocalRead;
+  }
+  function ticketStatusOf(status) { return TICKET_STATUS[status] || TICKET_STATUS.open; }
+  function ticketWhen(iso) { var ts = Date.parse(iso); return isFinite(ts) ? fmtWhen(ts) : ''; }
+  function ticketNormalize(row) {
+    if (!row || !row.ticket_no) return null;
+    return {
+      ticket_no: String(row.ticket_no),
+      ticket_type: String(row.ticket_type || '기능 건의'),
+      description: String(row.description || ''),
+      signal_id: row.signal_id ? String(row.signal_id) : '',
+      region: row.region ? String(row.region) : '',
+      status: String(row.status || 'open'),
+      created_at: row.created_at ? String(row.created_at) : new Date().toISOString(),
+      updated_at: row.updated_at ? String(row.updated_at) : '',
+      admin_reply: row.admin_reply ? String(row.admin_reply) : '',
+      admin_replied_at: row.admin_replied_at ? String(row.admin_replied_at) : '',
+      user_reply_read_at: row.user_reply_read_at ? String(row.user_reply_read_at) : ''
+    };
+  }
+  function ticketSort(list) {
+    list.sort(function (a, b) { return (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0); });
+    return list;
+  }
+  function findMyTicket(no) {
+    for (var i = 0; i < myTickets.length; i++) if (myTickets[i].ticket_no === no) return myTickets[i];
+    return null;
+  }
+  function upsertMyTicket(row) {
+    var t = ticketNormalize(row); if (!t) return null;
+    for (var i = 0; i < myTickets.length; i++) {
+      if (myTickets[i].ticket_no === t.ticket_no) { myTickets[i] = t; ticketSort(myTickets); return t; }
+    }
+    myTickets.push(t); ticketSort(myTickets);
+    if (myTickets.length > 50) myTickets = myTickets.slice(0, 50);
+    return t;
+  }
+  function ticketIsSqlMissing(res) {
+    var e = (res && res.error) || res || {};
+    var code = String(e.code || '');
+    var msg = String(e.message || '');
+    if (/TICKET_LOCKED_AFTER_REPLY|FORBIDDEN_COLUMN/.test(msg)) return false;
+    if (code === '42703' || code === '42P01' || code === '42501' || code === 'PGRST204' || code === 'PGRST205') return true;
+    return /column .* does not exist|permission denied|row-level security|not authorized|insufficient privilege/i.test(msg);
+  }
+  function ticketReadAt(t) {
+    if (!t) return 0;
+    var a = t.user_reply_read_at ? Date.parse(t.user_reply_read_at) : 0;
+    var m = tkReadMap()[t.ticket_no];
+    var b = m ? Date.parse(m) : 0;
+    return Math.max(isFinite(a) ? a : 0, isFinite(b) ? b : 0);
+  }
+  function ticketUnread(t) {
+    if (!t || !t.admin_reply || !t.admin_replied_at) return false;
+    var rep = Date.parse(t.admin_replied_at); if (!isFinite(rep)) return false;
+    return ticketReadAt(t) < rep;
+  }
+  function unreadTicketCount() {
+    var n = 0;
+    for (var i = 0; i < myTickets.length; i++) if (ticketUnread(myTickets[i])) n++;
+    return n;
+  }
+  function setTkBadge(el, n) {
+    if (!el) return;
+    if (n > 0) { el.textContent = n > 9 ? '9+' : String(n); el.hidden = false; }
+    else { el.hidden = true; el.textContent = ''; }
+  }
+  /* 안 읽은 답장 배지: ① 하단 MY 탭 ② MY 탭 내 문의 카드 헤더 ③ AI 도우미 버튼 ④ 도우미 패널 내 문의 버튼 */
+  function updateTicketBadges() {
+    var n = unreadTicketCount();
+    setTkBadge($('btabMyBadge'), n); setTkBadge($('myTkBadge'), n); setTkBadge($('assistBtnBadge'), n); setTkBadge($('assistMyTkBadge'), n);
+    var tab = $('btabMy'); if (tab) tab.classList.toggle('has-reply', n > 0);
+    var ab = $('assistBtn');
+    if (ab) ab.setAttribute('aria-label', n > 0 ? ('AI 도우미 열기 · 안 읽은 문의 답장 ' + n + '개') : 'AI 도우미 열기');
+  }
+  function resetMyTickets() {
+    myTickets = []; myTicketsLoaded = false; myTicketsLoading = false; myTicketsAt = 0; myTicketsNeedSql = false; myTicketsErr = false; myTicketsUser = '';
+    tkEdit = null; tkEditErr = ''; tkDel = null; tkNotice = ''; tkBusy = false;
+    updateTicketBadges();
+    if (sheetMode === 'my') renderMyTickets();
+  }
+  function loadMyTickets(force) {
+    if (!sb || !auth.user) { resetMyTickets(); return Promise.resolve(false); }
+    var uid = auth.user.id;
+    if (myTicketsUser && myTicketsUser !== uid) {
+      myTickets = []; myTicketsLoaded = false; myTicketsNeedSql = false; myTicketsErr = false; tkEdit = null; tkDel = null; tkNotice = '';
+    }
+    myTicketsUser = uid;
+    var now = Date.now();
+    if (!force && myTicketsLoaded && now - myTicketsAt < 12000) return Promise.resolve(true);
+    if (myTicketsLoading) return Promise.resolve(false);
+    myTicketsLoading = true; myTicketsErr = false;
+    var cols = myTicketsNeedSql ? TICKET_BASE_COLS : TICKET_FULL_COLS;
+    var p;
+    try {
+      p = Promise.resolve(sb.from('support_tickets').select(cols).eq('user_id', uid).order('created_at', { ascending: false }).limit(50));
+    } catch (e) { p = Promise.reject(e); }
+    return p.then(function (res) {
+      if (res && res.error) {
+        // SQL 미적용(새 컬럼 없음) → 예전 컬럼만으로 한 번 더 읽는다
+        if (!myTicketsNeedSql && ticketIsSqlMissing(res)) {
+          myTicketsNeedSql = true; myTicketsLoading = false;
+          return loadMyTickets(true);
+        }
+        myTicketsLoading = false; myTicketsAt = 0; myTicketsErr = true;
+        if (sheetMode === 'my') renderMyTickets();
+        return false;
+      }
+      myTicketsLoading = false; myTicketsAt = Date.now(); myTicketsLoaded = true; myTicketsErr = false;
+      if (cols === TICKET_FULL_COLS) myTicketsNeedSql = false;
+      var rows = (res && res.data) || [];
+      myTickets = ticketSort(rows.map(ticketNormalize).filter(function (x) { return !!x; }));
+      if (tkEdit && !findMyTicket(tkEdit)) { tkEdit = null; tkEditErr = ''; }
+      if (tkDel && !findMyTicket(tkDel)) tkDel = null;
+      updateTicketBadges();
+      if (sheetMode === 'my') renderMyTickets();
+      return true;
+    }, function () {
+      myTicketsLoading = false; myTicketsAt = 0; myTicketsErr = true;
+      if (sheetMode === 'my') renderMyTickets();
+      return false;
+    });
+  }
+  /* 실시간 postgres_changes(support_tickets) — 본인 문의의 INSERT/UPDATE/DELETE 를 바로 반영 */
+  function applyRemoteTicket(payload) {
+    if (!sb || !auth.user || !payload) return;
+    var uid = auth.user.id;
+    var ev = payload.eventType || payload.event || '';
+    var row = payload.new || null;
+    var old = payload.old || null;
+    if (ev === 'DELETE') {
+      var delNo = old && old.ticket_no ? String(old.ticket_no) : '';
+      if (!delNo || !findMyTicket(delNo)) return;
+      afterTicketDeleted(delNo, true);
+      return;
+    }
+    if (!row || !row.ticket_no) return;
+    if (row.user_id && String(row.user_id) !== uid) return;
+    var no = String(row.ticket_no);
+    var prev = findMyTicket(no);
+    var next = ticketNormalize(row);
+    if (!next) return;
+    // 예전(SQL 미적용) 구독 payload 에 답장 컬럼이 없어도 이미 알고 있는 값을 지우지 않는다
+    if (prev) {
+      if (!next.admin_reply && prev.admin_reply) next.admin_reply = prev.admin_reply;
+      if (!next.admin_replied_at && prev.admin_replied_at) next.admin_replied_at = prev.admin_replied_at;
+      if (!next.user_reply_read_at && prev.user_reply_read_at) next.user_reply_read_at = prev.user_reply_read_at;
+    }
+    upsertMyTicket(next);
+    var cur = findMyTicket(no);
+    var isNewReply = !!(cur && cur.admin_reply && cur.admin_replied_at) &&
+      (!prev || prev.admin_reply !== cur.admin_reply || prev.admin_replied_at !== cur.admin_replied_at);
+    if (isNewReply && tkEdit === no) { tkEdit = null; tkEditErr = ''; }
+    updateTicketBadges();
+    if (sheetMode === 'my') renderMyTickets();
+    if (ev !== 'DELETE' && isNewReply && ticketUnread(cur)) {
+      toast('운영팀이 문의에 답장했어요 · 눌러서 확인', function () { openMyTickets(); });
+      notifyTicketReply(cur);
+    }
+  }
+  /* 이미 알림 권한(Notification.permission === 'granted')이 있을 때만 조용히 발송 — 권한을 억지로 요청하지 않는다 */
+  function notifyTicketReply(t) {
+    try {
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+      var n = new Notification('초록불 지도 · 운영팀이 문의에 답장했어요', { body: String(t.admin_reply || '').slice(0, 80), tag: 'kr-signal-ticket-' + t.ticket_no });
+      n.onclick = function () { try { window.focus(); } catch (e) {} openMyTickets(); try { n.close(); } catch (e2) {} };
+    } catch (e) {}
+  }
+  function renderMyTickets() {
+    var list = $('myTicketsList');
+    if (!list) return;
+    clearNode(list);
+    var sub = $('myTkSub');
+    var logged = !!(sb && auth.user);
+    if (!logged) {
+      if (sub) sub.textContent = '로그인 후 확인';
+      list.appendChild(ce('div', 'tk-gate-msg', '로그인하면 내가 보낸 문의와 답장을 확인할 수 있어요'));
+      var lb = ce('button', 'tk-btn primary tk-login', '로그인');
+      lb.type = 'button';
+      lb.addEventListener('click', function () { openLoginModal(); });
+      list.appendChild(lb);
+      return;
+    }
+    var n = unreadTicketCount();
+    if (sub) sub.textContent = n > 0 ? ('안 읽은 답장 ' + n + '개') : (myTickets.length ? (myTickets.length + '건') : '보낸 문의와 운영팀 답장');
+    var notice = tkNotice || (myTicketsNeedSql ? TICKETS_SQL_NOTICE : '');
+    if (notice) list.appendChild(ce('div', 'tk-notice', notice));
+    if (!myTickets.length) {
+      if (myTicketsErr) {
+        list.appendChild(ce('div', 'tk-empty', '내 문의를 불러오지 못했어요. 잠시 후 다시 시도해 주세요.'));
+        var rb = ce('button', 'tk-btn tk-retry', '다시 시도');
+        rb.type = 'button';
+        rb.addEventListener('click', function () { loadMyTickets(true); });
+        list.appendChild(rb);
+      } else {
+        list.appendChild(ce('div', 'tk-empty', myTicketsLoaded ? '아직 보낸 문의가 없어요 · 오류·수정 문의를 보내면 여기에 쌓여요.' : '내 문의를 불러오는 중…'));
+      }
+      return;
+    }
+    myTickets.forEach(function (t) { list.appendChild(buildTicketCard(t)); });
+  }
+  function buildTicketCard(t) {
+    var st = ticketStatusOf(t.status);
+    var unread = ticketUnread(t);
+    var editable = t.status === 'open' && !t.admin_reply;
+    var card = ce('article', 'tk-item' + (unread ? ' unread' : ''));
+    card.setAttribute('data-ticket', t.ticket_no);
+
+    var top = ce('div', 'tk-top');
+    top.appendChild(ce('span', 'tk-st ' + st.cls, st.label));
+    top.appendChild(ce('span', 'tk-type', t.ticket_type));
+    card.appendChild(top);
+
+    var whenTxt = '접수 ' + ticketWhen(t.created_at);
+    var cAt = Date.parse(t.created_at), uAt = Date.parse(t.updated_at);
+    if (isFinite(cAt) && isFinite(uAt) && uAt - cAt > 2000) whenTxt += ' · 수정 ' + ticketWhen(t.updated_at);
+    var noLine = ce('div', 'tk-no');
+    noLine.appendChild(ce('span', 'tk-code', '접수번호 ' + t.ticket_no));
+    noLine.appendChild(document.createTextNode(' · ' + whenTxt + (t.region ? ' · ' + t.region : '')));
+    card.appendChild(noLine);
+
+    if (t.signal_id) {
+      var sbtn = ce('button', 'tk-sig', '연결 신호 보기 · ' + t.signal_id);
+      sbtn.type = 'button'; sbtn.setAttribute('data-act', 'signal');
+      sbtn.addEventListener('click', function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        closeAssist();
+        var sid = t.signal_id;
+        if (isSignalCode(sid)) jumpToSignalCode(sid); else openSignalById(sid);
+      });
+      card.appendChild(sbtn);
+    }
+
+    card.appendChild(ce('div', 'tk-desc', t.description));
+
+    if (t.admin_reply) {
+      var rb = ce('div', 'tk-reply' + (unread ? ' unread' : ''));
+      var rh = ce('div', 'tk-reply-head');
+      rh.appendChild(ce('b', '', '운영팀 답장'));
+      rh.appendChild(ce('span', 'tk-reply-when', '· ' + ticketWhen(t.admin_replied_at)));
+      if (unread) rh.appendChild(ce('span', 'tk-new', 'NEW'));
+      rb.appendChild(rh);
+      rb.appendChild(ce('div', 'tk-reply-body', t.admin_reply));
+      if (unread) {
+        var okB = ce('button', 'tk-btn ok tk-read', '확인함');
+        okB.type = 'button'; okB.setAttribute('data-act', 'read');
+        okB.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); markTicketRead(t.ticket_no); });
+        rb.appendChild(okB);
+      }
+      rb.addEventListener('click', function (e) {
+        if (!unread) return;
+        if (e.target && e.target.closest && e.target.closest('button')) return;
+        markTicketRead(t.ticket_no);
+      });
+      card.appendChild(rb);
+    }
+
+    var editing = tkEdit === t.ticket_no;
+    var deleting = tkDel === t.ticket_no;
+    if (editing) {
+      card.appendChild(buildTicketEditForm(t));
+      return card;
+    }
+    if (deleting) {
+      var conf = ce('div', 'tk-confirm');
+      conf.appendChild(ce('span', 'tk-confirm-t', '정말 삭제할까요?'));
+      var yb = ce('button', 'tk-btn danger', '삭제'); yb.type = 'button'; yb.setAttribute('data-act', 'confirm-delete');
+      yb.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); deleteTicket(t.ticket_no); });
+      var nb = ce('button', 'tk-btn', '취소'); nb.type = 'button'; nb.setAttribute('data-act', 'cancel-delete');
+      nb.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); cancelDeleteTicket(); });
+      conf.appendChild(yb); conf.appendChild(nb);
+      card.appendChild(conf);
+      return card;
+    }
+
+    if (!myTicketsNeedSql) {
+      var acts = ce('div', 'tk-acts');
+      if (editable) {
+        var eb = ce('button', 'tk-btn', '수정'); eb.type = 'button'; eb.setAttribute('data-act', 'edit');
+        eb.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); beginTicketEdit(t.ticket_no); });
+        acts.appendChild(eb);
+      } else {
+        acts.appendChild(ce('span', 'tk-lock', t.admin_reply ? '답장이 달려 수정할 수 없어요' : '처리가 시작돼 수정할 수 없어요'));
+      }
+      var db = ce('button', 'tk-btn danger', '삭제'); db.type = 'button'; db.setAttribute('data-act', 'delete');
+      db.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); askDeleteTicket(t.ticket_no); });
+      acts.appendChild(db);
+      card.appendChild(acts);
+    }
+
+    card.addEventListener('click', function (e) {
+      if (!unread) return;
+      if (e.target && e.target.closest && e.target.closest('button, select, textarea, input, a, .tk-edit, .tk-confirm')) return;
+      markTicketRead(t.ticket_no);
+    });
+    return card;
+  }
+  function buildTicketEditForm(t) {
+    var form = ce('div', 'tk-edit');
+    var fl = ce('label', 'tk-field');
+    fl.appendChild(ce('span', '', '유형'));
+    var sel = ce('select', 'tk-select'); sel.setAttribute('data-edit-type', '1');
+    sel.setAttribute('aria-label', '문의 유형');
+    TICKET_TYPES.forEach(function (ty) {
+      var o = ce('option', '', ty); o.value = ty;
+      if (ty === t.ticket_type) o.selected = true;
+      sel.appendChild(o);
+    });
+    if (TICKET_TYPES.indexOf(t.ticket_type) < 0) {
+      var o0 = ce('option', '', t.ticket_type); o0.value = t.ticket_type; o0.selected = true; sel.appendChild(o0);
+    }
+    fl.appendChild(sel);
+    form.appendChild(fl);
+
+    var fl2 = ce('label', 'tk-field');
+    var lab = ce('span', 'tk-lab-row', '설명');
+    var cnt = ce('em', 'tk-len', '');
+    lab.appendChild(cnt);
+    fl2.appendChild(lab);
+    var ta = ce('textarea', 'tk-textarea');
+    ta.maxLength = 120; ta.rows = 3; ta.value = t.description;
+    ta.setAttribute('data-edit-desc', '1'); ta.setAttribute('aria-label', '문의 설명');
+    ta.placeholder = '문의 내용을 3~120자로 적어 주세요';
+    function upd() { cnt.textContent = String(ta.value.trim().length) + '/120'; }
+    ta.addEventListener('input', upd); upd();
+    ta.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelTicketEdit(); } });
+    sel.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.stopPropagation(); cancelTicketEdit(); } });
+    fl2.appendChild(ta);
+    form.appendChild(fl2);
+
+    var errP = ce('p', 'tk-err', tkEditErr || '');
+    errP.setAttribute('role', 'alert');
+    errP.hidden = !tkEditErr;
+    form.appendChild(errP);
+
+    var btns = ce('div', 'tk-edit-btns');
+    var sbB = ce('button', 'tk-btn primary', '저장'); sbB.type = 'button'; sbB.setAttribute('data-act', 'save');
+    sbB.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); saveTicketEdit(t.ticket_no, sel.value, ta.value, errP); });
+    var cb = ce('button', 'tk-btn', '취소'); cb.type = 'button'; cb.setAttribute('data-act', 'cancel');
+    cb.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); cancelTicketEdit(); });
+    btns.appendChild(sbB); btns.appendChild(cb);
+    form.appendChild(btns);
+    setTimeout(function () { try { ta.focus(); } catch (e) {} }, 20);
+    return form;
+  }
+  function showTicketEditErr(el, msg) {
+    if (el && el.parentNode) { el.hidden = !msg; el.textContent = msg || ''; }
+  }
+  function beginTicketEdit(no) { tkEdit = no; tkEditErr = ''; tkDel = null; tkNotice = ''; renderMyTickets(); }
+  function cancelTicketEdit() { tkEdit = null; tkEditErr = ''; renderMyTickets(); }
+  function askDeleteTicket(no) { tkDel = no; tkEdit = null; tkEditErr = ''; tkNotice = ''; renderMyTickets(); }
+  function cancelDeleteTicket() { tkDel = null; renderMyTickets(); }
+  function saveTicketEdit(no, type, raw, errP) {
+    var t = findMyTicket(no);
+    if (!t) { tkEdit = null; tkEditErr = ''; renderMyTickets(); return; }
+    if (!isLoggedIn() || !sb) { requireLoginForEdit(); return; }
+    if (tkBusy) return;
+    var desc = String(raw || '').trim();
+    if (desc.length < 3) { tkEditErr = '설명을 세 글자 이상 적어 주세요.'; showTicketEditErr(errP, tkEditErr); return; }
+    var chk = moderateText(desc, { maxLen: 120 });
+    if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { tkEditErr = chk.reason; showTicketEditErr(errP, tkEditErr); return; }
+    if (TICKET_TYPES.indexOf(type) < 0) type = t.ticket_type;
+    tkBusy = true; tkEditErr = '';
+    var nowIso = new Date().toISOString();
+    var p;
+    try {
+      p = Promise.resolve(sb.from('support_tickets')
+        .update({ ticket_type: type, description: desc, updated_at: nowIso })
+        .eq('ticket_no', no).eq('user_id', auth.user.id)
+        .select(myTicketsNeedSql ? TICKET_BASE_COLS : TICKET_FULL_COLS));
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      tkBusy = false;
+      if (res && res.error) {
+        var e = res.error, em = String(e.message || '');
+        if (/TICKET_LOCKED_AFTER_REPLY/.test(em)) {
+          tkEdit = null; tkEditErr = ''; tkNotice = '';
+          toast('답장이 달려 수정할 수 없어요');
+          renderMyTickets();
+          loadMyTickets(true);
+          return;
+        }
+        if (ticketIsSqlMissing(res)) {
+          myTicketsNeedSql = true;
+          tkEdit = null; tkEditErr = ''; tkNotice = TICKETS_SQL_NOTICE;
+          toast(TICKETS_SQL_NOTICE);
+          renderMyTickets();
+          return;
+        }
+        if (String(e.code) === '23514' || /violates|constraint|check/i.test(em)) tkEditErr = '문의 내용이 서버 규칙에 맞지 않아 저장되지 않았어요. 내용을 바꿔 다시 시도해 주세요.';
+        else tkEditErr = '문의를 수정하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        showTicketEditErr(errP, tkEditErr);
+        return;
+      }
+      var row = Array.isArray(res && res.data) ? res.data[0] : (res && res.data);
+      if (row) { upsertMyTicket(row); }
+      else { t.ticket_type = type; t.description = desc; t.updated_at = new Date().toISOString(); }
+      tkEdit = null; tkEditErr = ''; tkNotice = ''; tkDel = null;
+      updateTicketBadges();
+      renderMyTickets();
+      toast('문의를 수정했어요');
+    }, function () {
+      tkBusy = false;
+      tkEditErr = '네트워크에 연결하지 못해 수정하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      showTicketEditErr(errP, tkEditErr);
+    });
+  }
+  function deleteTicket(no) {
+    var t = findMyTicket(no);
+    if (!t) { tkDel = null; renderMyTickets(); return; }
+    if (!isLoggedIn() || !sb) { requireLoginForEdit(); return; }
+    if (tkBusy) return;
+    tkBusy = true;
+    var p;
+    try {
+      p = Promise.resolve(sb.from('support_tickets').delete().eq('ticket_no', no).eq('user_id', auth.user.id).select('ticket_no'));
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      tkBusy = false;
+      if (res && res.error) {
+        if (ticketIsSqlMissing(res)) {
+          myTicketsNeedSql = true; tkDel = null; tkNotice = TICKETS_SQL_NOTICE;
+          toast(TICKETS_SQL_NOTICE);
+          renderMyTickets();
+          return;
+        }
+        toast('문의를 삭제하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        return;
+      }
+      var rows = Array.isArray(res && res.data) ? res.data : [];
+      if (!rows.length) {
+        // RLS DELETE 정책이 없으면 0행 삭제로 조용히 성공한다 → SQL 미적용으로 안내
+        myTicketsNeedSql = true; tkDel = null; tkNotice = TICKETS_SQL_NOTICE;
+        toast(TICKETS_SQL_NOTICE);
+        renderMyTickets();
+        return;
+      }
+      afterTicketDeleted(no, false);
+    }, function () {
+      tkBusy = false;
+      toast('네트워크에 연결하지 못해 문의를 삭제하지 못했어요.');
+    });
+  }
+  /* 문의 삭제 후처리: 목록·로컬 접수 기록·같은 ticketNo 의 위치 제안 미리보기 정리 */
+  function afterTicketDeleted(no, fromRemote) {
+    myTickets = myTickets.filter(function (x) { return x.ticket_no !== no; });
+    tkDel = null; tkEdit = null; tkEditErr = ''; tkNotice = '';
+    try {
+      var arr = getTickets();
+      var left = arr.filter(function (x) { return !(x && (x.no === no || x.ticket_no === no)); });
+      if (left.length !== arr.length) writeJson(LS.tickets, left.slice(0, 40));
+    } catch (e) {}
+    try {
+      var props = getPosProposals(), changed = false, keys = Object.keys(props);
+      for (var i = 0; i < keys.length; i++) {
+        if (props[keys[i]] && props[keys[i]].ticketNo === no) { delete props[keys[i]]; changed = true; }
+      }
+      if (changed) {
+        writeJson(LS.posProp, props);
+        var selIt = selectedId ? itemById[selectedId] : null;
+        if (selIt && isParcelApprox(selIt)) { renderLocBox(selIt); syncPosPreview(selIt); }
+      }
+    } catch (e2) {}
+    updateTicketBadges();
+    if (sheetMode === 'my') renderMyTickets();
+    if (!fromRemote) toast('문의를 삭제했어요');
+  }
+  /* 운영팀 답장 읽음 처리: DB user_reply_read_at = now → 실패(또는 SQL 미적용)면 이 기기 localStorage 로 대체 */
+  function markTicketRead(no) {
+    var t = findMyTicket(no);
+    if (!t || !ticketUnread(t)) return;
+    var nowIso = new Date().toISOString();
+    function localDone() {
+      var m = tkReadMap(); m[no] = nowIso; writeJson(LS.tkRead, m);
+      updateTicketBadges();
+      renderMyTickets();
+    }
+    if (sb && auth.user && !myTicketsNeedSql) {
+      var p;
+      try {
+        p = Promise.resolve(sb.from('support_tickets').update({ user_reply_read_at: nowIso })
+          .eq('ticket_no', no).eq('user_id', auth.user.id).select('ticket_no'));
+      } catch (e) { p = Promise.reject(e); }
+      p.then(function (res) {
+        if (res && res.error) {
+          if (ticketIsSqlMissing(res)) myTicketsNeedSql = true;
+          localDone(); return;
+        }
+        var data = res && Array.isArray(res.data) ? res.data : [];
+        if (!data.length) { localDone(); return; }   // RLS 로 0행 갱신 → 로컬 대체
+        t.user_reply_read_at = nowIso;
+        updateTicketBadges();
+        renderMyTickets();
+      }, function () { localDone(); });
+      return;
+    }
+    localDone();
+  }
+  /* 접수 카드의 「내 문의에서 보기」·도우미 「내 문의」 버튼 → MY 탭 내 문의 카드로 이동 */
+  function openMyTickets() {
+    savedPrevTab = activeBottomTab === 'my' ? savedPrevTab : activeBottomTab;
+    sheetOpen = true;
+    sheetEl.classList.add('open');
+    sheetEl.setAttribute('aria-hidden', 'false');
+    document.body.classList.add('sheet-open');
+    closeTransient('my');
+    setSheetMode('my');
+    applySheetSnap('full');
+    setActiveTab('my');
+    renderMyPane();
+    if (sb && auth.user) loadMyTickets(true);
+    setTimeout(function () {
+      var card = $('myTicketsCard');
+      if (card && card.scrollIntoView) {
+        try { card.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+        catch (e) { try { card.scrollIntoView(); } catch (e2) {} }
+      }
+    }, 80);
+  }
+
   /* ─────────── 즐겨찾기 ─────────── */
   function toggleFav(id) {
     var it = itemById[id];
@@ -3357,6 +3900,7 @@
       myTab.setAttribute('data-auth', has ? 'in' : 'out');
       myTab.setAttribute('aria-label', has ? '내 정보 · ' + nick : '로그인 · 로그인 또는 회원가입');
     }
+    updateTicketBadges();
     syncChipUI();
   }
   function syncModalClass() {
@@ -3909,6 +4453,8 @@
     setText($('myFixN'), String(collectMyFixes().length));
     setText($('myCmtN'), String(collectMyComments().length));
     setText($('myFavN2'), String(Object.keys(favs).length));
+    renderMyTickets();
+    if (sb && auth.user) loadMyTickets(false);
     var wrap = $('myFavs');
     if (!wrap) return;
     clearNode(wrap);
@@ -5946,9 +6492,9 @@
     var head, tail, toastTxt, botTxt;
     if (outcome === 'cloud') {
       t.status = '접수 완료';
-      head = '문의가 접수됐어요. 접수 번호를 꼭 보관해 주세요.';
-      tail = '접수 완료 — 운영자에게 전달됐어요.';
-      botTxt = '문의 접수 완료 · ' + t.no;
+      head = '문의가 접수됐어요. 내 문의에서 처리 상태와 운영팀 답장을 확인할 수 있어요.';
+      tail = '접수 완료 — 운영자에게 전달됐어요. 답장이 오면 알려드려요.';
+      botTxt = '문의 접수 완료 · 내 문의에서 확인할 수 있어요';
     } else if (outcome === 'failed') {
       t.status = '로컬 보관(전송 실패)';
       head = '운영 서버로 보내지 못했어요. 이 기기에만 보관했어요.';
@@ -5965,11 +6511,25 @@
     $('asTicketDesc').value = '';
     $('asTicketMsg').hidden = true;
     var card = ce('div', 'ticket-card');
-    card.appendChild(ce('b', '', t.no));
-    card.appendChild(document.createTextNode('\n유형: ' + t.type + ' · 대상: ' + (t.signalId || '선택 없음') + (t.region ? ' (' + t.region + ')' : '') + '\n' + t.desc + '\n' + tail));
+    var tcTop = ce('div', 'tc-head');
+    tcTop.appendChild(ce('b', '', t.no));
+    if (outcome === 'cloud') tcTop.appendChild(ce('span', 'tk-st open', '접수'));
+    card.appendChild(tcTop);
+    card.appendChild(ce('div', 'tc-meta', '유형: ' + t.type + ' · 대상: ' + (t.signalId || '선택 없음') + (t.region ? ' (' + t.region + ')' : '')));
+    card.appendChild(ce('div', 'tc-desc', t.desc));
+    card.appendChild(ce('div', 'tc-tail', tail));
+    var goBtn = ce('button', 'msg-act tc-go', '내 문의에서 보기');
+    goBtn.type = 'button'; goBtn.setAttribute('data-act', 'my-tickets');
+    goBtn.addEventListener('click', function () { openMyTickets(); });
+    card.appendChild(goBtn);
     var m = assistMsg('bot', head, { src: currentSourceText() });
     m.appendChild(card);
     addActivity('오류·수정 문의 접수 ' + t.no + ' (' + t.type + ')');
+    if (outcome === 'cloud' && auth.user) {
+      upsertMyTicket({ ticket_no: t.no, ticket_type: t.type, description: t.desc, signal_id: t.signalId || '', region: t.region || '', status: 'open', created_at: t.createdAt, updated_at: t.createdAt });
+      updateTicketBadges();
+      loadMyTickets(true);
+    }
     toast(botTxt);
   }
   function submitTicket(e) {
@@ -6050,6 +6610,12 @@
     }
     if (/(출처|기준일|데이터|공공|통계|커버|어디까지|왜\s?없)/.test(q)) {
       say('데이터는 공공데이터포털 표준데이터 2종(전국횡단보도 58,852곳 · 전국신호등 78,717행→45,212지점)과 전북 전주시 덕진구 보완 자료 632곳(2021 전북 + OSM 보완), 서울특별시 T-GIS 신호등 위치정보 33,955곳(15113147 · 공공누리 제1유형), OpenStreetMap 보강 76,093곳(© OpenStreetMap contributors · ODbL)이에요. 표준데이터는 지자체 제출 현황이라 부산·대구 0건 · 서울 동작구만이었는데, T-GIS와 OSM으로 전국 시군구 공백을 채워 지금은 253개 지역 · 214,745곳이에요. 공식 자료와 30m 안에 겹치는 지점은 공식 자료를 우선했어요. 자세한 시도별 현황은 상단 i 버튼에 있어요.');
+      return;
+    }
+    if (/(내\s?문의|답장|접수\s?(내역|현황|번호|코드))/.test(q)) {
+      say('보낸 문의는 MY 탭의 「내 문의」에서 처리 상태와 운영팀 답장을 확인할 수 있어요. 접수 직후에는 내용을 고치거나 지울 수 있고, 답장이 오면 빨간 배지로 알려드려요.', {
+        action: { label: '내 문의 열기', fn: function () { closeAssist(); openMyTickets(); } }
+      });
       return;
     }
     if (/(오류|신고|문의|수정|틀렸|오입력|누락|제보)/.test(q)) {
@@ -6138,7 +6704,7 @@
       }).catch(function () {});
       sb.auth.onAuthStateChange(function (ev, session) {
         if (session && session.user) setCloudUser(session.user);
-        else { auth.user = null; auth.nick = ''; updateAuthUI(); }
+        else { auth.user = null; auth.nick = ''; resetMyTickets(); updateAuthUI(); }
       });
       cloudStart();
     } catch (e) { CFG.ready = false; }
@@ -6149,6 +6715,7 @@
     updateAuthUI();
     updateNationPane();
     if (!$('profileModal').hidden) renderProfile();
+    loadMyTickets(true);
   }
   function cloudSaveSignal(it, cfg, note) {
     if (!sb || !auth.user || it.locked) return;
@@ -6229,6 +6796,7 @@
         .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_states' }, function (payload) { onRemoteState(payload); })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, function (payload) { onRemoteSetting(payload); })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_comments' }, function (payload) { applyRemoteComment(payload); })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, function (payload) { applyRemoteTicket(payload); })
         .subscribe(function (status) { CFG.live = (status === 'SUBSCRIBED'); });
     } catch (e) { cloudChannel = null; }
   }
@@ -6431,6 +6999,7 @@
     if (sb) { try { sb.auth.signOut().catch(function () {}); } catch (e) {} }
     loginSeq++;
     auth.user = null; auth.nick = '';
+    resetMyTickets();
     closeProfile();
     updateAuthUI();
     updateNationPane(); updateNearbyList();
@@ -6529,13 +7098,23 @@
   }
 
   /* ─────────── 토스트 · 오류 ─────────── */
-  function toast(msg) {
+  var toastClickFn = null;
+  function toast(msg, clickFn) {
     var t = $('toast');
     if (!t) return;
     t.textContent = msg;
+    toastClickFn = typeof clickFn === 'function' ? clickFn : null;
+    t.classList.toggle('act', !!toastClickFn);
+    t.onclick = toastClickFn ? function () {
+      var f = toastClickFn;
+      toastClickFn = null;
+      t.classList.remove('show'); t.classList.remove('act'); t.onclick = null;
+      clearTimeout(toastTimer);
+      try { f(); } catch (e) {}
+    } : null;
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); t.classList.remove('act'); t.onclick = null; toastClickFn = null; }, toastClickFn ? 4500 : 2600);
   }
   function hideBoot() { var b = $('boot'); if (b) b.hidden = true; }
   function showAppError(msg) {
@@ -6808,6 +7387,7 @@
       if (!b) return;
       var q = b.getAttribute('data-q');
       if (q === 'ticket') { openTicketForm(); return; }
+      if (q === 'mytickets') { closeAssist(); openMyTickets(); return; }
       var qmap = { near: '가까운 신호 찾는 법', wizard: '풀 사이클 맞추는 법', lock: '실시간 API 잠금 이유' };
       assistMsg('user', qmap[q] || q);
       setTimeout(function () { answerAssistant(qmap[q] || q, { badge: '기본 안내' }); }, 120);
@@ -6884,6 +7464,8 @@
       if (e.key !== 'Escape') return;
       if (cmtEdit) { cancelCommentEdit(); return; }
       if (cmtDel) { cancelDeleteComment(); return; }
+      if (tkEdit) { cancelTicketEdit(); return; }
+      if (tkDel) { cancelDeleteTicket(); return; }
       if (GW.pick) { gwClosePick(true); toast('위치 찍기를 취소했어요'); return; }
       if (!$('gwModal').hidden) { gwCloseModal(); return; }
       if (!$('noticeModal').hidden) { closeNotice(); return; }
@@ -8543,6 +9125,7 @@
         activeBottomTab: activeBottomTab,
         myFixN: $('myFixN') ? $('myFixN').textContent : '',
         myCmtN: $('myCmtN') ? $('myCmtN').textContent : '',
+        myTkCount: myTickets.length, myTkUnread: unreadTicketCount(), myTkLoaded: myTicketsLoaded, myTkNeedSql: myTicketsNeedSql, myTkEdit: tkEdit, myTkDel: tkDel,
         savedOrigin: savedOrigin,
         subTitle: $('subTitle') ? $('subTitle').textContent : '',
         noticeOpen: $('noticeModal') ? !$('noticeModal').hidden : false,
@@ -8699,6 +9282,25 @@
     remoteState: function (row) { onRemoteState({ new: row }); },
     /* 검증용: signal_comments 실시간 이벤트 페이로드를 그대로 흘려 넣어 본다 · 로컬 댓글 캐시 읽기 */
     remoteComment: function (payload) { applyRemoteComment(payload); },
+    /* 검증용: support_tickets 실시간 이벤트 페이로드를 그대로 흘려 넣어 본다 · 내 문의 상태 읽기 */
+    remoteTicket: function (payload) { applyRemoteTicket(payload); },
+    myTickets: function () {
+      return myTickets.map(function (t) {
+        return { ticket_no: t.ticket_no, ticket_type: t.ticket_type, description: t.description, status: t.status, signal_id: t.signal_id, region: t.region, created_at: t.created_at, updated_at: t.updated_at, admin_reply: t.admin_reply, admin_replied_at: t.admin_replied_at, user_reply_read_at: t.user_reply_read_at, unread: ticketUnread(t) };
+      });
+    },
+    ticketsState: function () {
+      function b(id) { var el = $(id); return el && !el.hidden ? (el.textContent || '') : ''; }
+      return {
+        count: myTickets.length, unread: unreadTicketCount(), loaded: myTicketsLoaded, loading: myTicketsLoading, err: myTicketsErr, needSql: myTicketsNeedSql,
+        notice: tkNotice || (myTicketsNeedSql ? TICKETS_SQL_NOTICE : ''), edit: tkEdit, del: tkDel, editErr: tkEditErr, busy: tkBusy,
+        badges: { tab: b('btabMyBadge'), my: b('myTkBadge'), assist: b('assistBtnBadge'), quick: b('assistMyTkBadge') },
+        listText: $('myTicketsList') ? $('myTicketsList').textContent : ''
+      };
+    },
+    openMyTickets: function () { openMyTickets(); return true; },
+    loadMyTickets: function (force) { return loadMyTickets(force !== false); },
+    markTicketRead: function (no) { markTicketRead(no); return true; },
     cloudComments: function (id) { return readComments(id || selectedId); },
     search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); },
     signalCode: function (raw) { return extractSignalCode(raw); },
