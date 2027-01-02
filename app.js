@@ -32,8 +32,17 @@
      · 추후 업데이트할 때는 APP_VERSION 과 CHANGELOG 맨 앞 항목만 바꾸면
        이전 버전을 본 기존 사용자에게 자동으로 「업데이트 소식」이 뜬다.
      · 저장은 localStorage 뿐(DB 변경 0): kr_seen_app_ver · kr_onboarding_done · kr_onboarding_done_<uid> */
-  var APP_VERSION = '2027.01.03';
+  var APP_VERSION = '2027.01.04';
   var CHANGELOG = [
+    {
+      ver: '2027.01.04', title: '초록 P 포인트 · 꾸미기 상점 · 우리 동네 정복률',
+      items: [
+        { ico: '💚', title: '초록 P — 참여할수록 쌓이는 포인트', desc: '신호 실측 +10 P · 현장 제보 +5 P · 내 길 첫 안내 +10 P · 3일/7일 연속 출석 보너스! 같은 신호 24시간 쿨다운과 하루 상한으로 어뷰징을 막아요.', go: 'my', goLabel: 'MY 열기' },
+        { ico: '🛍️', title: '꾸미기 상점 — 프로필 스킨·배경·칭호', desc: '모은 초록 P로 네온 민트·레트로 앰버·황금 신호등 스킨, 밤하늘 네이비·눈 오는 겨울·벚꽃 핑크 배경, 동네 신호 수호자·초록불 장인 칭호를 사서 MY 프로필 카드에 바로 장착해요.', go: 'my', goLabel: 'MY 열기' },
+        { ico: '🎟️', title: '쿠폰 교환소 (제휴 준비 중)', desc: '추후 지역·브랜드 제휴 및 광고 수익이 생기면 실물 기프티콘 교환이 열려요. 지금은 꾸미기 아이템으로 먼저 즐겨 주세요!', go: 'my', goLabel: 'MY 열기' },
+        { ico: '🗺️', title: '우리 동네 정복률 게이지', desc: '지도 홈에서 지금 불러온 지역의 신호 중 실측·실시간으로 확인된 비율을 보여줘요. 아직 확인 전인 신호를 재면 +10 P와 함께 정복률이 올라가요!', go: 'map', goLabel: '지도 보기' }
+      ]
+    },
     {
       ver: '2027.01.03', title: '오늘의 보행 리포트 · 고정 신호 핀 · 1탭 제보',
       items: [
@@ -1919,11 +1928,12 @@
   }
   /* 시트 모드가 바뀔 때 이전 화면의 모달·도우미·티켓이 다음 화면을 덮지 않도록 정리 */
   function hideTransientForSheetSwitch() {
-    var pm = $('profileModal'), lm = $('loginModal'), nm = $('noticeModal'), gm = $('gwModal');
+    var pm = $('profileModal'), lm = $('loginModal'), nm = $('noticeModal'), gm = $('gwModal'), sm = $('shopModal');
     if (pm && !pm.hidden) pm.hidden = true;
     if (lm && !lm.hidden) lm.hidden = true;
     if (nm && !nm.hidden) nm.hidden = true;
     if (gm && !gm.hidden) gm.hidden = true;
+    if (sm && !sm.hidden) { sm.hidden = true; shopUi.open = false; }
     if (GUIDE.obOpen) closeOnboarding();
     if (GUIDE.wnOpen) closeWhatsNew();
     if (assistOpen) {
@@ -2867,7 +2877,13 @@
     updateAssistCtx();
     updateNearbyList(); updateNationPane(); updateSignalHud();
     var msg = note === '숫자 입력 보정' ? '저장했어요 · 시작점만 맞춤(오차 있음)' : '풀 사이클 저장 완료 · 초록 ' + cfg.green + '초 · 점멸 ' + cfg.warnSec + '초 · 빨강 ' + cfg.red + '초';
-    toast(msg);
+    /* 초록 P 적립: 신호 실측·보정 완료 +10 P (같은 신호 24시간 쿨다운 · 하루 100 P 상한) */
+    var pr = ptsEarn('measure', (it.title || '신호') + ' 실측', { id: it.id });
+    if (pr.ok) toast(msg + ' · +' + pr.amt + ' P', null, 'pts');
+    else if (pr.reason === 'cooldown') toast(msg + ' · 이 신호는 24시간 안에 이미 포인트를 받았어요');
+    else if (pr.reason === 'daily_cap') toast(msg + ' · 오늘 실측 포인트 상한(' + PTS_DAILY_CAP.measure + ' P)에 도달했어요');
+    else toast(msg);
+    updateConquestGauge();
     cloudSaveSignal(it, cfg, note);
   }
   function currentNick() {
@@ -3360,6 +3376,10 @@
       cmtEdit = null; cmtDel = null; commentNotice = ''; cmtEditErr = '';
       updateCommentCount(it);
       if (sheetMode === 'detail' && sheetTab === 'comments') renderComments();
+      /* 초록 P 적립: 현장 제보 +5 P (하루 25 P 상한) */
+      var cpr = ptsEarn('comment', '현장 제보 · ' + (it.title || '교차로'));
+      if (cpr.ok) toast('+' + cpr.amt + ' P · 현장 제보 적립!', null, 'pts');
+      else if (cpr.reason === 'daily_cap') toast('제보를 남겼어요 · 오늘 제보 포인트 상한(' + PTS_DAILY_CAP.comment + ' P)에 도달했어요', null, 'info');
       if ($('sheetMy')) renderMyPane();
       addActivity((it.title || '교차로') + '에 현장 제보: ' + text.slice(0, 28));
     }, function () {
@@ -5052,7 +5072,8 @@
   }
   function syncModalClass() {
     var nm = $('noticeModal');
-    var any = !$('loginModal').hidden || !$('profileModal').hidden || !!(nm && !nm.hidden) || !!($('gwModal') && !$('gwModal').hidden) || GUIDE.obOpen || GUIDE.wnOpen;
+    var sm = $('shopModal');
+    var any = !$('loginModal').hidden || !$('profileModal').hidden || !!(nm && !nm.hidden) || !!($('gwModal') && !$('gwModal').hidden) || !!(sm && !sm.hidden) || GUIDE.obOpen || GUIDE.wnOpen;
     document.body.classList.toggle('modal-open', any);
   }
   function openProfile() {
@@ -5275,6 +5296,7 @@
   function updateNearbyList() {
     var listEl = $('nearList');
     if (!listEl) return;
+    updateConquestGauge();
     // 내 주변 목록이 화면에 없을 때(상세 시트·전국 탭 등)는 DOM을 만들지 않고 표시만 남겨 둔다
     var paneNearEl = $('paneNear');
     if (!(sheetMode === 'home' && homeSeg === 'near') || !paneNearEl || paneNearEl.hidden) { nearDirty = true; return; }
@@ -5380,6 +5402,7 @@
   function updateNationPane() {
     var statsEl = $('nationStats');
     if (!statsEl || !INDEX) return;
+    updateConquestGauge();
     var T = INDEX.totals || {};
     setText($('nationSub'), '전국 ' + fmtN(T.regions || 0) + '개 지역 · ' + fmtN(T.items || 0) + '곳');
     clearNode(statsEl);
@@ -5592,6 +5615,7 @@
     var nick = logged ? (profile.nick || '나') : (profile.nick || '');
     setText($('myAva'), nick ? nick.slice(0, 1) : '나');
     $('myAva').classList.toggle('has', !!nick);
+    ptsApplyLook();   // 장착한 스킨·배경·칭호를 프로필 카드에 즉시 반영
     if (logged || profile.named) {
       setText($('myNick'), (nick || '내 기록') + '님');
       setText($('mySub'), logged ? '로그인됨 · 보정과 댓글이 계정에 저장돼요' : '이 기기에 저장 중 · 로그인하면 계정에 모여요');
@@ -5602,6 +5626,7 @@
     setText($('myFixN'), String(collectMyFixes().length));
     setText($('myCmtN'), String(collectMyComments().length));
     setText($('myFavN2'), String(Object.keys(favs).length));
+    renderPointsCard();
     renderWalkReport();
     renderPinsCard();
     renderMyTickets();
@@ -7328,7 +7353,7 @@
           if (geoWarnTimer) { clearTimeout(geoWarnTimer); geoWarnTimer = 0; }
           focusOnPosition(lastPos, true);
           showNearbyHome();
-          toast('내 위치를 찾았어요 · 주변 신호를 가까운 순으로 보여드려요');
+          if (!(GW && GW._ptsToastAt && (Date.now() - GW._ptsToastAt) < 2500)) toast('내 위치를 찾았어요 · 주변 신호를 가까운 순으로 보여드려요');
         } else if (followMode && map) {
           centerMapOnPoint(lastPos.lat, lastPos.lon, null);
           scheduleViewport(80);
@@ -8187,6 +8212,7 @@
     if (except !== 'notice') closeNotice();
     if (except !== 'onboard') closeOnboarding();
     if (except !== 'whatsnew') closeWhatsNew();
+    if (except !== 'shop') closeShopModal();
     if (except !== 'ticket' && except !== 'assist') { /* noop */ }
   }
   function setInfoPop(open) {
@@ -8273,22 +8299,24 @@
 
   /* ─────────── 토스트 · 오류 ─────────── */
   var toastClickFn = null;
-  function toast(msg, clickFn) {
+  function toast(msg, clickFn, kind) {
     var t = $('toast');
     if (!t) return;
     t.textContent = msg;
     toastClickFn = typeof clickFn === 'function' ? clickFn : null;
     t.classList.toggle('act', !!toastClickFn);
+    t.classList.toggle('pts', kind === 'pts');
+    t.classList.toggle('info', kind === 'info');
     t.onclick = toastClickFn ? function () {
       var f = toastClickFn;
       toastClickFn = null;
-      t.classList.remove('show'); t.classList.remove('act'); t.onclick = null;
+      t.classList.remove('show'); t.classList.remove('act'); t.classList.remove('pts'); t.classList.remove('info'); t.onclick = null;
       clearTimeout(toastTimer);
       try { f(); } catch (e) {}
     } : null;
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove('show'); t.classList.remove('act'); t.onclick = null; toastClickFn = null; }, toastClickFn ? 4500 : 2600);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); t.classList.remove('act'); t.classList.remove('pts'); t.classList.remove('info'); t.onclick = null; toastClickFn = null; }, toastClickFn ? 4500 : 2600);
   }
   function hideBoot() { var b = $('boot'); if (b) b.hidden = true; }
   function showAppError(msg) {
@@ -8607,6 +8635,14 @@
     $('myActAsk').addEventListener('click', openAskFromMy);
     $('myMoreFav').addEventListener('click', openFavListFromMy);
     $('myNoticeBtn').addEventListener('click', openNotice);
+    // 초록 P · 꾸미기 상점 · 쿠폰 교환소 · 우리 동네 정복률 게이지
+    on($('conquestCard'), 'click', openConquestMeasure);
+    on($('myOpenShop'), 'click', function () { openShopModal('items'); });
+    on($('myOpenCoupon'), 'click', function () { openShopModal('coupon'); });
+    on($('shopClose'), 'click', closeShopModal);
+    on($('shopBackdrop'), 'click', closeShopModal);
+    on($('shopTabItems'), 'click', function () { setShopTab('items'); });
+    on($('shopTabCoupon'), 'click', function () { setShopTab('coupon'); });
     // 공지 모달
     $('nmClose').addEventListener('click', closeNotice);
     $('nmBackdrop').addEventListener('click', closeNotice);
@@ -8985,7 +9021,7 @@
     } catch (e) {}
   }
   function guideAnyBlockingModal() {
-    return !$('loginModal').hidden || !$('profileModal').hidden || !$('noticeModal').hidden || !$('gwModal').hidden || GUIDE.obOpen || GUIDE.wnOpen;
+    return !$('loginModal').hidden || !$('profileModal').hidden || !$('noticeModal').hidden || !$('gwModal').hidden || !!($('shopModal') && !$('shopModal').hidden) || GUIDE.obOpen || GUIDE.wnOpen;
   }
   function guideAutoCheck() {
     if (GUIDE.bootChecked) return;
@@ -9082,6 +9118,380 @@
     refreshGuideBadges();
   }
 
+  /* ─────────── 초록 P 포인트 · 꾸미기 상점 · 우리 동네 정복률 (kr_points_v1 · 100% localStorage · DB 변경 0) ───────────
+     · 실제 행동에서만 적립한다(지어낸 포인트 금지): 신호 실측·보정 +10 P(같은 신호 24시간 쿨다운 · 하루 100 P 상한) ·
+       현장 제보 +5 P(하루 25 P 상한) · 내 길 첫 안내 +10 P(하루 1회) · 3일 연속 +20 P · 7일 연속 +50 P(마일스톤 1회).
+     · 꾸미기 상점: 돈 0원 디지털 아이템(스킨·배경·칭호) — 구매·장착 상태도 이 기기에만 저장한다.
+     · 쿠폰 교환소는 제휴 준비 중 안내만 한다(가짜 쿠폰 금지). 추후 서버 동기화·제휴 쿠폰으로 확장하기 쉽게 분리해 둔다. */
+  var PTS_LS = 'kr_points_v1';
+  var PTS_MEASURE_AMT = 10, PTS_COMMENT_AMT = 5, PTS_TRIP_AMT = 10, PTS_STREAK3_AMT = 20, PTS_STREAK7_AMT = 50;
+  var PTS_DAILY_CAP = { measure: 100, comment: 25 };
+  var PTS_MEASURE_CD_MS = 24 * 60 * 60 * 1000;
+  var PTS_LEDGER_SHOW = 10, PTS_LEDGER_MAX = 60;
+  var PTS_CATS = [
+    { id: 'skin', label: '프로필 아바타 · 신호등 스킨', sub: 'MY 아바타에 바로 적용' },
+    { id: 'bg', label: 'MY 프로필 카드 배경', sub: '프로필 카드 배경 테마' },
+    { id: 'title', label: '동네 기여 칭호 배지', sub: '닉네임 아래 칭호' }
+  ];
+  var PTS_SHOP = [
+    { id: 'skin_default', cat: 'skin', name: '기본 신호등', ico: '🚦', price: 0, desc: '초록 기본 아바타' },
+    { id: 'skin_neon', cat: 'skin', name: '네온 민트', ico: '💚', price: 30, desc: '민트빛 네온 글로우 아바타' },
+    { id: 'skin_amber', cat: 'skin', name: '레트로 앰버', ico: '🟠', price: 60, desc: '따뜻한 앰버 신호등 아바타' },
+    { id: 'skin_gold', cat: 'skin', name: '황금 신호등', ico: '🏆', price: 120, desc: '반짝이는 황금 신호등 아바타' },
+    { id: 'bg_default', cat: 'bg', name: '기본 화이트', ico: '⬜', price: 0, desc: '깔끔한 화이트 프로필 카드' },
+    { id: 'bg_navy', cat: 'bg', name: '밤하늘 네이비', ico: '🌌', price: 40, desc: '별이 반짝이는 밤하늘 배경' },
+    { id: 'bg_snow', cat: 'bg', name: '눈 오는 겨울', ico: '❄️', price: 60, desc: '눈송이가 내리는 겨울 배경' },
+    { id: 'bg_blossom', cat: 'bg', name: '벚꽃 핑크', ico: '🌸', price: 60, desc: '벚꽃잎이 흩날리는 봄 배경' },
+    { id: 'title_sprout', cat: 'title', name: '신호 새싹', ico: '🌱', price: 0, desc: '🌱 신호 새싹 칭호' },
+    { id: 'title_guardian', cat: 'title', name: '동네 신호 수호자', ico: '🛡️', price: 50, desc: '🛡️ 동네 신호 수호자 칭호' },
+    { id: 'title_master', cat: 'title', name: '초록불 장인', ico: '🏅', price: 100, desc: '🏅 초록불 장인 칭호' }
+  ];
+  var PTS_DEFAULT = { skin: 'skin_default', bg: 'bg_default', title: 'title_sprout' };
+  var shopUi = { open: false, tab: 'items' };
+
+  function ptsToday() { return walkDayKey(new Date()); }
+  function ptsShopById(id) {
+    for (var i = 0; i < PTS_SHOP.length; i++) if (PTS_SHOP[i].id === id) return PTS_SHOP[i];
+    return null;
+  }
+  function ptsLoad() {
+    var p = readJson(PTS_LS, null);
+    if (!p || typeof p !== 'object' || Array.isArray(p)) p = {};
+    p.balance = Math.max(0, Math.round(+p.balance || 0));
+    p.earned = Math.max(p.balance, Math.round(+p.earned || 0));
+    if (!Array.isArray(p.ledger)) p.ledger = [];
+    if (!p.dayEarn || typeof p.dayEarn !== 'object' || Array.isArray(p.dayEarn)) p.dayEarn = {};
+    if (!p.cooldown || typeof p.cooldown !== 'object' || Array.isArray(p.cooldown)) p.cooldown = {};
+    if (!p.owned || typeof p.owned !== 'object' || Array.isArray(p.owned)) p.owned = {};
+    if (!p.equipped || typeof p.equipped !== 'object' || Array.isArray(p.equipped)) p.equipped = {};
+    if (!p.milestones || typeof p.milestones !== 'object' || Array.isArray(p.milestones)) p.milestones = {};
+    var today = ptsToday();
+    if (p.day !== today) { p.day = today; p.dayEarn = {}; }   // 날짜가 바뀌면 하루 상한만 새로 센다(24시간 쿨다운은 유지)
+    ['skin', 'bg', 'title'].forEach(function (cat) {
+      var it = ptsShopById(p.equipped[cat]);
+      if (!it || it.cat !== cat || (it.price > 0 && !p.owned[it.id])) p.equipped[cat] = PTS_DEFAULT[cat];
+    });
+    return p;
+  }
+  function ptsSave(p) { writeJson(PTS_LS, p); }
+  function ptsOwned(p, id) { var it = ptsShopById(id); if (!it) return false; return it.price === 0 || !!p.owned[id]; }
+  function ptsEquipped(p) {
+    return {
+      skin: ptsShopById(p.equipped.skin) || ptsShopById(PTS_DEFAULT.skin),
+      bg: ptsShopById(p.equipped.bg) || ptsShopById(PTS_DEFAULT.bg),
+      title: ptsShopById(p.equipped.title) || ptsShopById(PTS_DEFAULT.title)
+    };
+  }
+  function ptsAdd(p, amt, kind, label, id) {
+    amt = Math.round(amt);
+    p.balance = Math.max(0, p.balance + amt);
+    if (amt > 0) p.earned = Math.max(0, p.earned) + amt;
+    p.ledger.unshift({ t: Date.now(), amt: amt, kind: kind || '', label: String(label || '').slice(0, 60), id: id || '' });
+    if (p.ledger.length > PTS_LEDGER_MAX) p.ledger.length = PTS_LEDGER_MAX;
+  }
+  /* 적립 진입점: 쿨다운·하루 상한·1회 보너스를 모두 통과해야만 포인트가 쌓인다 */
+  function ptsEarn(kind, label, opts) {
+    opts = opts || {};
+    var p = ptsLoad(), now = Date.now(), amt = 0;
+    if (kind === 'measure') {
+      var sid = opts.id ? String(opts.id) : '';
+      if (sid && p.cooldown[sid] && (now - p.cooldown[sid]) < PTS_MEASURE_CD_MS) {
+        return { ok: false, reason: 'cooldown', amt: 0, msg: '이 신호는 24시간 안에 이미 포인트를 받았어요', balance: p.balance };
+      }
+      var used = Math.max(0, Math.round(+p.dayEarn.measure || 0));
+      if (PTS_DAILY_CAP.measure - used <= 0) {
+        return { ok: false, reason: 'daily_cap', amt: 0, msg: '오늘 실측 포인트 상한(' + PTS_DAILY_CAP.measure + ' P)에 도달했어요', balance: p.balance };
+      }
+      amt = Math.min(PTS_MEASURE_AMT, PTS_DAILY_CAP.measure - used);
+      p.dayEarn.measure = used + amt;
+      if (sid) p.cooldown[sid] = now;
+      var ck = Object.keys(p.cooldown);
+      if (ck.length > 200) { ck.sort(function (a, b) { return p.cooldown[a] - p.cooldown[b]; }); for (var ci = 0; ci < ck.length - 200; ci++) delete p.cooldown[ck[ci]]; }
+    } else if (kind === 'comment') {
+      var cused = Math.max(0, Math.round(+p.dayEarn.comment || 0));
+      if (PTS_DAILY_CAP.comment - cused <= 0) {
+        return { ok: false, reason: 'daily_cap', amt: 0, msg: '오늘 제보 포인트 상한(' + PTS_DAILY_CAP.comment + ' P)에 도달했어요', balance: p.balance };
+      }
+      amt = Math.min(PTS_COMMENT_AMT, PTS_DAILY_CAP.comment - cused);
+      p.dayEarn.comment = cused + amt;
+    } else if (kind === 'trip') {
+      if (p.tripDay === p.day) return { ok: false, reason: 'daily_once', amt: 0, balance: p.balance };
+      p.tripDay = p.day; amt = PTS_TRIP_AMT;
+    } else if (kind === 'streak3') {
+      if (p.milestones.m3) return { ok: false, reason: 'already', amt: 0, balance: p.balance };
+      p.milestones.m3 = p.day; amt = PTS_STREAK3_AMT;
+    } else if (kind === 'streak7') {
+      if (p.milestones.m7) return { ok: false, reason: 'already', amt: 0, balance: p.balance };
+      p.milestones.m7 = p.day; amt = PTS_STREAK7_AMT;
+    } else return { ok: false, reason: 'unknown', amt: 0, balance: p.balance };
+    ptsAdd(p, amt, kind, label, opts.id);
+    ptsSave(p);
+    if (sheetMode === 'my') renderPointsCard();
+    return { ok: true, amt: amt, balance: p.balance };
+  }
+  /* 연속 출석 마일스톤(3일 +20 P · 7일 +50 P) — 각 1회만 */
+  function pointsCheckStreak() {
+    var s = 0;
+    try { s = walkStreak(walkLoad()); } catch (e) { s = 0; }
+    if (s >= 3) { var r3 = ptsEarn('streak3', s + '일 연속 출석 보너스'); if (r3.ok) toast('+' + r3.amt + ' P · ' + s + '일 연속 출석 보너스!', null, 'pts'); }
+    if (s >= 7) { var r7 = ptsEarn('streak7', s + '일 연속 출석 보너스'); if (r7.ok) toast('+' + r7.amt + ' P · ' + s + '일 연속 출석 보너스!', null, 'pts'); }
+  }
+  /* 내 길 첫 안내 완료 보너스(하루 1회) — gwStartGuidance → walkAddStart 에서 호출 */
+  function pointsTripBonus() {
+    var r = ptsEarn('trip', '내 길 첫 안내');
+    if (r.ok) { GW._ptsToastAt = Date.now(); toast('+' + r.amt + ' P · 내 길 첫 안내 완료!', null, 'pts'); }
+    return r;
+  }
+
+  /* ── 꾸미기 상점: 구매 · 장착 · 해제 (즉시 반영) ── */
+  function ptsBuyItem(id) {
+    var item = ptsShopById(id); if (!item) return false;
+    var p = ptsLoad();
+    if (ptsOwned(p, id)) return ptsEquipItem(id);
+    if (p.balance < item.price) {
+      toast('포인트가 부족해요 · ' + (item.price - p.balance) + ' P 더 필요해요 · 신호 실측 +' + PTS_MEASURE_AMT + ' P부터 모아 보세요', null, 'info');
+      return false;
+    }
+    p.owned[id] = Date.now();
+    ptsAdd(p, -item.price, 'buy', item.name + ' 구매', id);   // ptsAdd 가 잔액에서 차감한다
+    p.equipped[item.cat] = id;   // 구매 즉시 장착
+    ptsSave(p);
+    toast('‘' + item.name + '’ 구매 완료 · 바로 장착했어요', null, 'pts');
+    ptsApplyLook();
+    if (shopUi.open && !$('shopModal').hidden) renderShopModal();
+    if (sheetMode === 'my') renderPointsCard();
+    return true;
+  }
+  function ptsEquipItem(id) {
+    var item = ptsShopById(id); if (!item) return false;
+    var p = ptsLoad();
+    if (!ptsOwned(p, id)) { toast('먼저 상점에서 구매해 주세요', null, 'info'); return false; }
+    p.equipped[item.cat] = id; ptsSave(p);
+    toast('‘' + item.name + '’ 장착 완료');
+    ptsApplyLook();
+    if (shopUi.open && !$('shopModal').hidden) renderShopModal();
+    if (sheetMode === 'my') renderPointsCard();
+    return true;
+  }
+  function ptsUnequipCat(cat) {
+    if (!PTS_DEFAULT[cat]) return false;
+    var p = ptsLoad();
+    if (p.equipped[cat] === PTS_DEFAULT[cat]) return false;
+    p.equipped[cat] = PTS_DEFAULT[cat]; ptsSave(p);
+    toast('기본으로 되돌렸어요');
+    ptsApplyLook();
+    if (shopUi.open && !$('shopModal').hidden) renderShopModal();
+    if (sheetMode === 'my') renderPointsCard();
+    return true;
+  }
+  /* 장착한 스킨·배경·칭호를 MY 프로필 카드·프로필 모달 아바타·상점 미리보기에 바로 반영 */
+  function ptsApplyLook() {
+    var p = ptsLoad(), eq = ptsEquipped(p);
+    var head = $('myHead'); if (head) head.setAttribute('data-bg', eq.bg.id);
+    var ava = $('myAva'); if (ava) ava.setAttribute('data-skin', eq.skin.id);
+    var tb = $('myTitleBadge');
+    if (tb) { tb.textContent = eq.title.ico + ' ' + eq.title.name; tb.setAttribute('data-title', eq.title.id); }
+    var pmA = $('pmAvatar'); if (pmA) pmA.setAttribute('data-skin', eq.skin.id);
+    var pv = $('shopPvCard'); if (pv) pv.setAttribute('data-bg', eq.bg.id);
+    var pvA = $('shopPvAva');
+    if (pvA) { pvA.setAttribute('data-skin', eq.skin.id); pvA.textContent = String(profileNickNow() || '나').slice(0, 1) || '나'; }
+    var pvT = $('shopPvTitle'); if (pvT) { pvT.textContent = eq.title.ico + ' ' + eq.title.name; pvT.setAttribute('data-title', eq.title.id); }
+    var pvN = $('shopPvNick'); if (pvN) pvN.textContent = (profileNickNow() || '내 프로필') + '님';
+    return eq;
+  }
+  function renderPointsCard() {
+    if (!$('myPointsCard')) return;
+    var p = ptsLoad(), eq = ptsEquipped(p);
+    setText($('myPtsBal'), fmtN(p.balance));
+    var mEarn = Math.max(0, Math.round(+p.dayEarn.measure || 0));
+    var cEarn = Math.max(0, Math.round(+p.dayEarn.comment || 0));
+    var tEarn = (p.tripDay === p.day) ? PTS_TRIP_AMT : 0;
+    setText($('myPtsSub'), '오늘 +' + fmtN(mEarn + cEarn + tEarn) + ' P · 실측 ' + fmtN(mEarn) + '/' + PTS_DAILY_CAP.measure + ' · 제보 ' + fmtN(cEarn) + '/' + PTS_DAILY_CAP.comment);
+    setText($('myPtsEquipped'), '장착 중 · ' + eq.skin.ico + ' ' + eq.skin.name + ' · ' + eq.bg.ico + ' ' + eq.bg.name + ' · ' + eq.title.ico + ' ' + eq.title.name);
+    var box = $('myPtsLedger'); if (!box) return;
+    clearNode(box);
+    var rows = (p.ledger || []).slice(0, PTS_LEDGER_SHOW);
+    if (!rows.length) { box.appendChild(ce('div', 'mp-led-empty', '아직 포인트 내역이 없어요 · 신호를 실측하면 +' + PTS_MEASURE_AMT + ' P부터 쌓여요.')); return; }
+    rows.forEach(function (e) {
+      var amt = Math.round(+e.amt || 0);
+      var row = ce('div', 'mp-led');
+      row.setAttribute('data-kind', e.kind || '');
+      row.appendChild(ce('span', 'mp-led-l', e.label || (e.kind === 'buy' ? '상점 구매' : '포인트')));
+      row.appendChild(ce('span', 'mp-led-w', fmtWhen(e.t || Date.now())));
+      row.appendChild(ce('b', 'mp-led-a' + (amt < 0 ? ' minus' : ''), (amt > 0 ? '+' : (amt < 0 ? '-' : '')) + fmtN(Math.abs(amt)) + ' P'));
+      box.appendChild(row);
+    });
+  }
+
+  /* ── 상점 모달 (꾸미기 상점 | 쿠폰 교환소 제휴 준비 중) ── */
+  function openShopModal(tab) {
+    var m = $('shopModal'); if (!m) return;
+    closeTransient('shop');
+    shopUi.open = true;
+    shopUi.tab = tab === 'coupon' ? 'coupon' : 'items';
+    m.hidden = false;
+    syncModalClass();
+    renderShopModal();
+  }
+  function closeShopModal() {
+    var m = $('shopModal'); if (!m || m.hidden) return;
+    m.hidden = true; shopUi.open = false;
+    syncModalClass();
+    if (sheetMode === 'my') renderPointsCard();
+  }
+  function setShopTab(tab) {
+    shopUi.tab = tab === 'coupon' ? 'coupon' : 'items';
+    renderShopModal();
+  }
+  function renderShopModal() {
+    var m = $('shopModal'); if (!m || m.hidden) return;
+    var p = ptsLoad(), eq = ptsEquipped(p);
+    setText($('shopBal'), fmtN(p.balance));
+    setText($('shopTitle'), shopUi.tab === 'coupon' ? '쿠폰 교환소' : '꾸미기 상점');
+    $('shopTabItems').classList.toggle('on', shopUi.tab === 'items');
+    $('shopTabItems').setAttribute('aria-selected', shopUi.tab === 'items' ? 'true' : 'false');
+    $('shopTabCoupon').classList.toggle('on', shopUi.tab === 'coupon');
+    $('shopTabCoupon').setAttribute('aria-selected', shopUi.tab === 'coupon' ? 'true' : 'false');
+    ptsApplyLook();
+    var body = $('shopBody'); if (!body) return;
+    clearNode(body);
+    body.scrollTop = 0;
+    if (shopUi.tab === 'coupon') { renderShopCoupon(body); return; }
+    PTS_CATS.forEach(function (cat) {
+      var g = ce('section', 'sp-group');
+      g.setAttribute('data-cat', cat.id);
+      var h = ce('div', 'sp-group-t');
+      h.appendChild(document.createTextNode(cat.label));
+      h.appendChild(ce('span', '', cat.sub));
+      g.appendChild(h);
+      PTS_SHOP.forEach(function (it) {
+        if (it.cat !== cat.id) return;
+        var owned = ptsOwned(p, it.id);
+        var on = p.equipped[it.cat] === it.id;
+        var row = ce('div', 'sp-item' + (on ? ' on' : ''));
+        row.setAttribute('data-item', it.id);
+        row.setAttribute('data-owned', owned ? '1' : '0');
+        row.setAttribute('data-equipped', on ? '1' : '0');
+        var ic = ce('span', 'sp-ico', it.ico); ic.setAttribute('aria-hidden', 'true');
+        row.appendChild(ic);
+        var tx = ce('span', 'sp-txt');
+        tx.appendChild(ce('b', '', it.name));
+        tx.appendChild(ce('small', '', it.desc));
+        row.appendChild(tx);
+        var act = ce('span', 'sp-act');
+        var btn = null;
+        if (on && it.id !== PTS_DEFAULT[it.cat]) {
+          act.appendChild(ce('span', 'sp-on', '장착 중'));
+          btn = ce('button', 'sp-btn ghost', '해제');
+          btn.type = 'button';
+          btn.setAttribute('data-buy', it.id);
+          btn.addEventListener('click', function () { ptsUnequipCat(it.cat); });
+        } else if (on) {
+          act.appendChild(ce('span', 'sp-on', '장착 중'));
+        } else if (owned) {
+          btn = ce('button', 'sp-btn off', '장착');
+          btn.type = 'button';
+          btn.setAttribute('data-buy', it.id);
+          btn.addEventListener('click', function () { ptsEquipItem(it.id); });
+        } else {
+          var short = p.balance < it.price;
+          btn = ce('button', 'sp-btn' + (short ? ' short' : ''), '구매 ' + fmtN(it.price) + 'P');
+          btn.type = 'button';
+          btn.setAttribute('data-buy', it.id);
+          btn.setAttribute('aria-label', it.name + ' 구매 · ' + it.price + ' P');
+          btn.addEventListener('click', function () { ptsBuyItem(it.id); });
+        }
+        if (btn) act.appendChild(btn);
+        row.appendChild(act);
+        g.appendChild(row);
+      });
+      body.appendChild(g);
+    });
+  }
+  /* 쿠폰 교환소: 가짜 쿠폰 없이 준비 중임을 정직하게 안내한다 */
+  function renderShopCoupon(body) {
+    var box = ce('div', 'sp-coupon');
+    box.id = 'shopCouponBox';
+    box.appendChild(ce('span', 'sp-coupon-badge', '제휴 준비 중'));
+    box.appendChild(ce('h3', '', '쿠폰 교환소는 아직 준비 중이에요'));
+    box.appendChild(ce('p', '', '추후 지역·브랜드 제휴 및 광고 수익이 생기면 실물 기프티콘 교환이 열려요. 지금은 꾸미기 아이템으로 먼저 즐겨 주세요!'));
+    var ul = ce('ul', '');
+    ['지금 있는 것 — 초록 P로 바로 쓰는 꾸미기 아이템(스킨·배경·칭호)',
+      '준비 중인 것 — 지역·브랜드 제휴와 광고 수익이 생기면 실물 기프티콘 교환',
+      '약속 — 아직 없는 쿠폰은 절대 만들지 않아요 · 현재 교환 가능한 쿠폰 0종'].forEach(function (t) { ul.appendChild(ce('li', '', t)); });
+    box.appendChild(ul);
+    box.appendChild(ce('div', 'sp-coupon-note', '지금 모은 초록 P는 그대로 쌓여 있고, 쿠폰 교환소가 열리면 그대로 쓸 수 있어요.'));
+    var go = ce('button', 'mp-btn primary', '꾸미기 상점 둘러보기');
+    go.type = 'button';
+    go.id = 'shopCouponGoItems';
+    go.addEventListener('click', function () { setShopTab('items'); });
+    box.appendChild(go);
+    body.appendChild(box);
+  }
+
+  /* ── 우리 동네 정복률: 지금 지도에 불러온 시군구 샤드의 신호(보행신호 대상) 중 실측·실시간으로 확인된 비율 ── */
+  function conquestStats() {
+    var codes = [];
+    desiredCodes.forEach(function (c) { if (shardCache.has(c)) codes.push(c); });
+    if (!codes.length && focusCode && shardCache.has(focusCode)) codes = [focusCode];
+    var total = 0, confirmed = 0, byCode = {};
+    codes.forEach(function (code) {
+      var sh = shardCache.get(code); if (!sh || !sh.items) return;
+      var t = 0, cf = 0;
+      for (var i = 0; i < sh.items.length; i++) {
+        var it = sh.items[i];
+        if (!(it.timer || it.locked)) continue;   // 보행신호 확인 대상만(‘신호 정보 없음’ 지점은 제외)
+        t++;
+        var stt = itemState(it);
+        if (stt === 'measured' || stt === 'live') cf++;
+      }
+      byCode[code] = { total: t, confirmed: cf };
+      total += t; confirmed += cf;
+    });
+    var used = codes.filter(function (c) { return byCode[c] && byCode[c].total > 0; });
+    var primary = '';
+    if (focusCode && byCode[focusCode] && byCode[focusCode].total) primary = focusCode;
+    if (!primary) { var best = 0; used.forEach(function (c) { if (byCode[c].total > best) { best = byCode[c].total; primary = c; } }); }
+    if (!primary) primary = focusCode || (codes[0] || '');
+    var pct = total > 0 ? (confirmed / total * 100) : 0;
+    return { codes: used, total: total, confirmed: confirmed, pct: pct, primary: primary, others: Math.max(0, used.length - 1) };
+  }
+  function updateConquestGauge() {
+    var card = $('conquestCard'); if (!card) return;
+    var c = conquestStats();
+    var r = c.primary ? REGION_BY_CODE[c.primary] : null;
+    var name = r ? regionCleanLabel(r) : '우리 동네';
+    if (c.others > 0) name += ' 외 ' + c.others + '개 지역';
+    var unit = $('conquestPctUnit');
+    var bar = $('conquestBar');
+    var wrap = $('conquestBarWrap');
+    if (c.total > 0) {
+      var pctTxt = c.pct.toFixed(1);
+      setText($('conquestRegion'), name);
+      setText($('conquestPct'), pctTxt);
+      if (unit) unit.hidden = false;
+      setText($('conquestSub'), '신호 ' + fmtN(c.confirmed) + '곳 확인됨 · 전체 ' + fmtN(c.total) + '곳');
+      if (bar) bar.style.width = Math.max(c.confirmed > 0 ? 1.5 : 0, Math.min(100, c.pct)).toFixed(1) + '%';
+      if (wrap) wrap.setAttribute('aria-valuenow', pctTxt);
+      card.setAttribute('data-code', c.primary || '');
+      card.setAttribute('data-pct', pctTxt);
+    } else {
+      setText($('conquestRegion'), r ? name : '우리 동네 정복률');
+      setText($('conquestPct'), '—');
+      if (unit) unit.hidden = true;
+      setText($('conquestSub'), r ? '지역 신호를 불러오는 중이에요' : '지도를 확대하면 동네 정복률이 보여요');
+      if (bar) bar.style.width = '0%';
+      if (wrap) wrap.setAttribute('aria-valuenow', '0');
+      card.setAttribute('data-code', c.primary || '');
+      card.setAttribute('data-pct', '');
+    }
+  }
+  /* 정복률 게이지를 누르면 안내 + 측정 탭 유도 */
+  function openConquestMeasure() {
+    quickMeasure();
+    toast('아직 확인 전인 신호를 재 주면 +10 P와 함께 동네 정복률이 올라가요!', null, 'info');
+  }
+
   /* ─────────── 오늘의 보행 리포트 & 연속 출석 (kr_walk_stats_v1 · 100% localStorage) ───────────
      · 지어낸 숫자 없음: 앱을 연 날(스트릭) · 내 길 안내 시작 횟수 · 안내로 아낀 대기(추정) · 초록불 통과만 누적한다.
      · 서버로 아무것도 보내지 않는다(DB 변경 0). */
@@ -9111,6 +9521,7 @@
     }
     walkDayRec(o, k);
     walkSave(o);
+    pointsCheckStreak();   // 3일 +20 P · 7일 +50 P (마일스톤 1회만)
   }
   function walkStreak(o) {
     var set = {};
@@ -9151,6 +9562,7 @@
     var s = Math.max(0, Math.round(+savedWaitSec || 0));
     if (s > 0) r.savedSec += s;
     walkSave(o);
+    pointsTripBonus();   // 내 길 첫 안내 완료 +10 P (하루 1회)
     walkRefreshUI();
   }
   function walkAddSaved(savedWaitSec) {
@@ -11905,7 +12317,7 @@
     gwNavRefresh(Date.now(), true);
     var key = GW.nav.key;
     setTimeout(function () { if (GW.nav && GW.nav.key === key) gwFitRoute(route); }, 900);
-    toast('안내를 시작할게요 · 곧 나올 보행자 신호를 알려드려요');
+    if (!(GW._ptsToastAt && (Date.now() - GW._ptsToastAt) < 2500)) toast('안내를 시작할게요 · 곧 나올 보행자 신호를 알려드려요');
   }
   function gwEndGuidance(silent) {
     try { if (gwVoiceSupported()) window.speechSynthesis.cancel(); } catch (e) {}
@@ -12479,6 +12891,30 @@
     openMy: function () { handleBottomTab('my'); return true; },
     walk: function () { return walkSummary(); },
     walkRaw: function () { return walkLoad(); },
+    /* 초록 P · 꾸미기 상점 · 우리 동네 정복률 검증용 훅 */
+    points: function () {
+      var p = ptsLoad();
+      return { balance: p.balance, earned: p.earned, day: p.day, dayEarn: p.dayEarn, ledger: p.ledger.slice(0, 30), cooldown: p.cooldown, owned: Object.keys(p.owned), equipped: p.equipped, milestones: p.milestones, tripDay: p.tripDay };
+    },
+    shopItems: function () { return PTS_SHOP.map(function (x) { return { id: x.id, cat: x.cat, name: x.name, price: x.price, ico: x.ico }; }); },
+    buyItem: function (id) { return ptsBuyItem(id); },
+    equipItem: function (id) { return ptsEquipItem(id); },
+    unequipCat: function (cat) { return ptsUnequipCat(cat); },
+    openShop: function (tab) { openShopModal(tab); return true; },
+    closeShop: function () { closeShopModal(); return true; },
+    shopState: function () {
+      var m = $('shopModal');
+      return { open: !!(m && !m.hidden), tab: shopUi.tab, title: $('shopTitle') ? $('shopTitle').textContent : '', balance: $('shopBal') ? $('shopBal').textContent : '', bodyText: $('shopBody') ? $('shopBody').textContent : '' };
+    },
+    conquest: function () { return conquestStats(); },
+    conquestUi: function () {
+      return {
+        region: $('conquestRegion') ? $('conquestRegion').textContent : '', pct: $('conquestPct') ? $('conquestPct').textContent : '',
+        sub: $('conquestSub') ? $('conquestSub').textContent : '', barW: $('conquestBar') ? $('conquestBar').style.width : '',
+        code: $('conquestCard') ? $('conquestCard').getAttribute('data-code') : ''
+      };
+    },
+    refreshConquest: function () { updateConquestGauge(); return conquestStats(); },
     pins: function () { return pinsLoad(); },
     pinState: function () {
       var now = Date.now();
