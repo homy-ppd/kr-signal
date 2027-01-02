@@ -36,6 +36,9 @@ web-apps/eco-signal/
 │   ├── rate_limit_patch.sql    # (미실행 · 승인 대기) 1분 5회·1시간 30회 상한
 │   ├── lock_api_signals.sql    # (미실행 · 승인 대기) 실시간 API 잠금(3중 차단: RPC·트리거·RLS)
 │   ├── kr_features.sql         # (미실행 · 승인 대기) signal_comments·signal_reports·user_profile_stats·support_tickets
+│   ├── allow_own_comment_edit_delete.sql   # 내 댓글 수정·삭제 정책
+│   ├── support_tickets_self_service_and_replies.sql # 내 문의 수정·삭제 + 운영팀 답장·읽음
+│   ├── community_phase2.sql    # (미실행 · 승인 대기) Phase 2 커뮤니티: 신뢰 등급·친구·내 길/위치 공유·공감·신뢰 추천
 │   └── SETUP.md · SETUP_KR.md
 └── vendor/supabase.min.js      # supabase-js v2.121.0 UMD (MIT) — 오프라인 로컬 번들 (Pages 빌드는 CDN 사용)
 ```
@@ -153,7 +156,21 @@ web-apps/eco-signal/
 - **정직한 폴백 배지**: 도로 라우팅 API 실패·타임아웃(5초)이면 기존 직선(×1.25) 방식으로 폴백하고 배지에 `직선 추정(도로 연결 대기)` → 실패 시 `도로 연결 실패 · 직선 추정` 을 표시합니다. 앱이 깨지지 않습니다.
 - **프라이버시**: 장소·길·설정은 계속 `localStorage` (`kr_gw_wxpace` · `kr_gw_voice` · `kr_gw_vib` · `kr_gw_quick` · `kr_gw_last` 추가)에만 저장합니다. **경로를 찾을 때만** 출발·도착 좌표가 OpenStreetMap 보행 경로 서버로, 지도 중심(소수 3자리)이 Open-Meteo로 전송되며 어디에도 저장되지 않습니다.
 
-## 3) 검증 결과 (Playwright)
+## 3) 커뮤니티 Phase 2 — 신뢰 등급 · 친구 · 내 길/위치 공유 · 공감 (2027-01-02 추가)
+
+- **신뢰 회원(`일반` / `✓ 신뢰 회원` / `주의`)**: MY 탭 프로필 카드와 프로필 모달에 신뢰 등급 배지를 표시합니다. 다른 회원 추천 2개 이상 또는 보정 10회 이상이면 `승급 후보` 배지가 붙고, 등급 변경은 최고관리자 전용 RPC `admin_set_trust_level(p_user_id, p_level, p_note)` (첫 줄 `is_admin()` 검사 → 아니면 `42501`)로만 할 수 있습니다.
+- **친구 코드 · 초대 링크**: 내 친구 코드 `KR-U-XXXX`(트리거가 신규·기존 회원에 자동 발급, 대문자 영숫자)와 `초대 링크 복사`(`?ref=KR-U-XXXX`)를 MY 탭에서 한 번에 복사합니다. `?ref=` 로 들어와 로그인하면 `accept_invite_ref` 가 **1회만** `referred_by` 를 기록하고 친구 요청을 자동으로 만듭니다(같은 기기에서 두 번 호출하지 않도록 `kr_invite_done` 기록).
+- **활동 배지**: `첫 측정`(보정 1회↑) · `초록불 개척자`(보정 5회↑) · `신뢰 측정러`(신뢰 회원 또는 추천 3↑) · `초대왕`(초대 3명↑). MY 탭과 프로필 모달에 칩으로 보이고 획득(✓·초록)/미획득(점선 원)을 구분합니다.
+- **친구 · 공유 카드**: 친구 코드로 검색(`lookup_friend_by_code` — 닉네임·`user_id`·`friend_code`·`trust_level` 만 반환, 이메일 0%) → `친구 요청` → 받은 요청 `수락`/`거절`, 보낸 요청 `취소`, 수락된 친구 목록(닉네임 + 신뢰 배지).
+- **내 길 공유**: 친구별 `내 길 공유` → 저장된 내 길 선택 → 제목과 출발·도착 이름의 `집`·`우리집`·`아파트` 같은 민감한 이름을 **`출발지`/`도착지`로 자동 가림**해 `shared_routes` 에 전송합니다. 신호 목록·경로 좌표·걸음 속도(`pace_mode`)도 함께 가고, 받은 길은 `내 길에 담기` 로 즉시 `내 길` 에 추가됩니다.
+- **한시적 내 위치 알리기**: 친구별 `위치 보내기` → `1회 보내기`(3분 뒤 자동 만료) / `15분 공유` / `30분 공유`. 수락된 친구에게만 INSERT 되고(RLS), 활성 공유 중에는 `공유 끄기` 원클릭 버튼으로 본인 핑을 모두 `active = false` 로 끕니다. 받은 위치는 `지도에서 보기` 로 지도에 표시하며, 상시 추적 기능은 없습니다.
+- **현장 제보 공감 · 신뢰 추천**: 각 제보에 `👍 맞아요 N` 토글(`comment_likes`, 로그인 1인 1표) — 공감 2개 이상이면 목록 상단으로 올라가 강조(`hot`)됩니다. 다른 작성자 제보에는 `신뢰 추천` 버튼(`trust_endorsements` INSERT, 본인 추천은 앱·DB 모두 차단).
+- **SQL 미적용 방어**: `community_phase2.sql` 을 아직 실행하지 않아 `42P01`·`42703`·`PGRST202`·`42501` 이 나면 앱이 깨지지 않고 MY 탭·친구 카드·댓글 목록에 `커뮤니티 기능은 DB 업데이트 후 열려요` 안내 배지만 표시합니다.
+- **SQL 파일**: `supabase/community_phase2.sql` — idempotent, Supabase SQL Editor 붙여넣기용, 꺾쇠(`<`·`>`)·백틱 0건. **실서버 미실행(운영자 승인 대기)**. 새 테이블 `trust_endorsements`·`friendships`·`shared_routes`·`location_pings`·`comment_likes` 와 `user_profiles` 확장 컬럼(`trust_level`·`friend_code`·`referred_by`·`trust_updated_at`·`trust_note`), security definer RPC `admin_set_trust_level`·`lookup_friend_by_code`·`accept_invite_ref`·`get_my_community_summary`·`list_my_friends` 를 추가합니다. 이메일은 어느 테이블·RPC 에도 저장·반환되지 않습니다.
+- **검증**: 로컬 Playwright + 목 PostgREST/RPC(`/workspace/tmp-krsignal-community/verify_community.py`) — **129 / 129 통과**: 신뢰 배지·활동 배지(획득/미획득/승급 후보), 친구 코드 검색·요청·수락·거절·취소, `?ref=` 1회 등록, `집`→`출발지` 가림 공유 & `내 길에 담기`, 1회/15분/30분 위치 공유 & 원클릭 끄기 & 받은 위치 지도 보기, 댓글 `👍 맞아요`·`신뢰 추천`, SQL 미적용(42P01/PGRST202/42501) fallback, 기존 회귀(4칩·코드 검색·지번 배지·내 문의·내 길·금지어 0건).
+- 스크린샷(390×844): `/workspace/browser/kr-signal-community-profile.png`, `/workspace/browser/kr-signal-community-friends.png`.
+
+## 4) 검증 결과 (Playwright)
 
 - `verify.py`: **97 / 97 통과** (390×844 모바일 + 1280×900 데스크톱) — 콘솔 에러 0 · 콘솔 경고 0 · pageerror 0 · 가로 오버플로 0 · 모바일 터치 영역 ≥44px.
 - 커버: 부팅/홈, i 팝오버(시도별 커버리지·공백·출처), 검색·연속 지역 전환 레이스·중복 fetch 0, 필터 칩, 즐겨찾기, 마커 클릭, 시트 2단 스냅, 마법사(범위 검증 + 실제 21초 풀 사이클 저장), 숫자 입력, 모더레이션 7종·15초 도배·XSS, 프로필/로컬 로그인/닉네임/배지, 도우미·문의 티켓, 실시간 잠금·연동 지연, 360° 회전·드래그 후 클릭 가드, 내 위치·가까운 곳, 데스크톱, 샤드 404·index 500·SDK 실패·오프라인.

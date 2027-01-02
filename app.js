@@ -2023,7 +2023,7 @@
     // 측정 마법사는 단계·시계·큰 버튼이 한눈에 들어오도록 시트를 자동 확장
     if (sheetOpen && tab === 'measure') applySheetSnap('full');
     if (tab === 'measure') { resetWizard(true); renderMeasureTab(); setActiveTab('measure'); }
-    if (tab === 'comments') { renderComments(); setActiveTab('report'); loadCloudComments(selectedId); }
+    if (tab === 'comments') { renderComments(); setActiveTab('report'); loadCloudComments(selectedId); loadCommentLikes(selectedId); loadCommEndorsed(false); }
     if (tab === 'info') { updateSheetLive(Date.now()); setActiveTab('map'); }
     var body = $('sheetBody'); if (body) body.scrollTop = 0;
     updateScrollFade();
@@ -2962,6 +2962,7 @@
           if (!res || res.error) { cloudCmtAt[signalId] = 0; return false; }
           mergeCloudComments(signalId, res.data || []);
           afterCommentsChanged(signalId);
+          loadCommentLikes(signalId);
           return true;
         }, function () { delete cloudCmtFlight[signalId]; cloudCmtAt[signalId] = 0; return false; });
     } catch (e) { delete cloudCmtFlight[signalId]; return Promise.resolve(false); }
@@ -3159,23 +3160,34 @@
     var arr = readComments(it.id);
     updateCommentCount(it);
     if (commentNotice) list.appendChild(ce('div', 'cmt-notice', commentNotice));
+    if (comm.sqlMissing) list.appendChild(ce('div', 'cmt-notice cmt-comm-notice', COMMUNITY_SQL_NOTICE));
     if (!arr.length) {
       list.appendChild(ce('div', 'cmt-empty', '아직 제보가 없어요. 이 교차로의 첫 현장 제보를 남겨 보세요.'));
       return;
     }
-    arr.slice().reverse().forEach(function (c) {
+    /* 공감 2개 이상인 제보는 위로 올리고 강조한다 */
+    var ordered = arr.slice().reverse();
+    var hot = [], rest = [];
+    ordered.forEach(function (c) {
       if (!visibleComment(c)) return;
+      if (c.comment_id != null && commentLikeCount(c.comment_id) >= 2) hot.push(c); else rest.push(c);
+    });
+    hot.concat(rest).forEach(function (c) {
       var mine = isOwnComment(c);
       var editing = !!(cmtEdit && cmtEdit.sig === it.id && cmtEdit.id === c.id);
       var deleting = !!(cmtDel && cmtDel.sig === it.id && cmtDel.id === c.id);
-      var item = ce('div', 'cmt-item');
+      var likeN = c.comment_id != null ? commentLikeCount(c.comment_id) : 0;
+      var isHot = likeN >= 2;
+      var item = ce('div', 'cmt-item' + (isHot ? ' hot' : '') + (c.comment_id != null ? ' cloud' : ''));
       item.setAttribute('data-cid', c.id);
+      if (c.comment_id != null) item.setAttribute('data-comment-id', String(c.comment_id));
       var nick = String(c.nick || '이웃').slice(0, 12);
       var av = ce('span', 'cmt-av', nick.slice(0, 1));
       var main = ce('div', 'cmt-main');
       var top = ce('div', 'cmt-top');
       top.appendChild(ce('span', 'cmt-nick', nick));
       top.appendChild(ce('span', 'cmt-when', fmtWhen(c.at || Date.now()) + (c.editedAt ? ' · 수정됨' : '')));
+      if (isHot) top.appendChild(ce('span', 'cmt-hot-tag', '👍 공감 ' + likeN));
       main.appendChild(top);
       if (editing) {
         main.appendChild(makeCommentEditBlock(it.id, c));
@@ -3194,9 +3206,15 @@
           var db = ce('button', 'cmt-act danger', '삭제'); db.type = 'button'; db.setAttribute('data-act', 'delete'); db.setAttribute('aria-label', '내 댓글 삭제');
           db.addEventListener('click', function () { askDeleteComment(it.id, c.id); });
           acts.appendChild(eb); acts.appendChild(db);
+          if (c.comment_id != null) appendCommentLikeButtons(acts, c, true);
           main.appendChild(acts);
         }
       } else if (!editing && !deleting) {
+        if (c.comment_id != null) {
+          var sacts = ce('div', 'cmt-acts cmt-acts-social');
+          appendCommentLikeButtons(sacts, c, false);
+          main.appendChild(sacts);
+        }
         var rep = ce('button', 'cmt-rep', c.rep ? '신고됨' : '신고');
         rep.type = 'button';
         rep.disabled = !!c.rep;
@@ -3215,6 +3233,29 @@
       list.appendChild(item);
     });
   }
+  /* 댓글 하나에 붙는 👍 맞아요(공감 토글) + 다른 작성자면 신뢰 추천 버튼 */
+  function appendCommentLikeButtons(box, c, mine) {
+    var cid = c.comment_id;
+    var likeN = commentLikeCount(cid), liked = commentLikedByMe(cid);
+    var lk = ce('button', 'cmt-like' + (liked ? ' on' : '') + (likeN >= 2 ? ' hot' : ''), '👍 맞아요' + (likeN ? ' ' + likeN : ''));
+    lk.type = 'button'; lk.setAttribute('data-act', 'like');
+    lk.setAttribute('aria-pressed', liked ? 'true' : 'false');
+    lk.setAttribute('aria-label', '이 제보에 맞아요 공감' + (likeN ? ' · ' + likeN + '명' : ''));
+    if (comm.sqlMissing) lk.disabled = true;
+    lk.addEventListener('click', function () { toggleCommentLike(cid); });
+    box.appendChild(lk);
+    if (mine) return;
+    if (!c.author_id) return;
+    if (auth.user && String(c.author_id) === String(auth.user.id)) return;
+    var en = !!comm.endorsed[c.author_id];
+    var eb = ce('button', 'cmt-end' + (en ? ' on' : ''), en ? '신뢰 추천함 ✓' : '신뢰 추천');
+    eb.type = 'button'; eb.setAttribute('data-act', 'endorse');
+    eb.setAttribute('aria-label', (c.nick || '이웃') + ' 님 신뢰 추천');
+    if (en || comm.sqlMissing) eb.disabled = true;
+    eb.addEventListener('click', function () { endorseAuthor(c.author_id); });
+    box.appendChild(eb);
+  }
+
   var cmtBusy = false;
   function submitComment(e) {
     if (e && e.preventDefault) e.preventDefault();
@@ -3282,6 +3323,1068 @@
       msg.hidden = false; msg.className = 'cmt-msg err'; msg.textContent = '네트워크 문제로 제보를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.';
       toast('제보를 저장하지 못했어요');
     });
+  }
+
+
+  /* ─────────── 커뮤니티 Phase 2: 신뢰 등급 · 친구 · 내 길/위치 공유 · 공감 ───────────
+     · 신뢰 등급(일반·신뢰·주의)과 친구 코드는 get_my_community_summary RPC 로 읽는다.
+     · 친구·길·위치·공감은 community_phase2.sql 의 테이블 + RLS 로 동작한다.
+     · SQL 이 아직 적용되지 않았으면(42P01·42703·PGRST202·42501) 앱을 깨뜨리지 않고
+       "커뮤니티 기능은 DB 업데이트 후 열려요" 안내 배지를 보여 준다. */
+  var COMMUNITY_SQL_NOTICE = '커뮤니티 기능은 DB 업데이트 후 열려요';
+  var COMM_INVITE_LS = 'kr_invite_ref', COMM_INVITE_DONE_LS = 'kr_invite_done';
+  var COMM_SENSITIVE_SRC = '(우리\\s*집|우리집|집|자택|홈|home|house|아파트|빌라|오피스텔|숙소|거주)';
+  var COMM_SENSITIVE_RE = new RegExp(COMM_SENSITIVE_SRC, 'i');
+  var TRUST_LABELS = { normal: '일반', trusted: '✓ 신뢰 회원', caution: '주의' };
+  var ACT_BADGES = [
+    { id: 'first', name: '첫 측정', desc: '첫 신호 시간을 맞추면 획득', test: function (s) { return (s.edit_count || 0) >= 1; } },
+    { id: 'pioneer', name: '초록불 개척자', desc: '신호 5곳 이상 측정하면 획득', test: function (s) { return (s.edit_count || 0) >= 5; } },
+    { id: 'trusted', name: '신뢰 측정러', desc: '신뢰 회원이거나 추천 3개를 받으면 획득', test: function (s) { return s.trust_level === 'trusted' || (s.endorsement_count || 0) >= 3; } },
+    { id: 'inviter', name: '초대왕', desc: '친구 3명을 초대하면 획득', test: function (s) { return (s.invite_count || 0) >= 3; } }
+  ];
+  var COMM_PING_TTL = { once: 3 * 60 * 1000, m15: 15 * 60 * 1000, m30: 30 * 60 * 1000 };
+  var comm = {
+    sqlMissing: false,
+    summary: null, summaryUser: '', summaryAt: 0, summaryLoading: false, summaryErr: false,
+    friends: [], friendsUser: '', friendsAt: 0, friendsLoading: false, friendsErr: false, friendsLoaded: false,
+    shared: [], sharedUser: '', sharedAt: 0, sharedLoading: false, sharedErr: false, sharedLoaded: false,
+    pings: [], pingsAt: 0, pingsLoading: false, pingsLoaded: false,
+    endorsed: {}, endorsedAt: 0, endorsedLoaded: false,
+    likes: {}, likesAt: {}, likesLoading: {},
+    lookup: { code: '', busy: false, state: 'idle', user: null, msg: '' },
+    frTarget: '', frView: '', routePick: '', busy: '',
+    inviteRef: '', _inviteBusy: false, lastPingViewed: null
+  };
+  var commRemoteTimer = 0, commRemoteTables = {};
+
+  function commErrIsSqlMissing(res) {
+    var e = (res && res.error) || res || {};
+    var code = String(e.code || '');
+    var msg = String(e.message || '');
+    if (/SELF_ENDORSE|FORBIDDEN_COLUMN|BAD_TARGET|BAD_RECIPIENT|BAD_TITLE|BAD_EXPIRES|BAD_STATUS|ALREADY_HANDLED|COMMENT_NOT_FOUND|INVITE_NOT_FOUND|ADMIN_ONLY|AUTH_REQUIRED/.test(msg)) return false;
+    if (code === '42P01' || code === '42703' || code === 'PGRST202' || code === 'PGRST205' || code === 'PGRST204' || code === '42501') return true;
+    return /could not find the function|does not exist|permission denied|row-level security|not authorized|insufficient privilege/i.test(msg);
+  }
+  function commMarkSqlMissing() {
+    if (comm.sqlMissing) return;
+    comm.sqlMissing = true;
+    commAfterChange();
+  }
+  function commReset() {
+    comm.sqlMissing = false;
+    comm.summary = null; comm.summaryUser = ''; comm.summaryAt = 0; comm.summaryLoading = false; comm.summaryErr = false;
+    comm.friends = []; comm.friendsUser = ''; comm.friendsAt = 0; comm.friendsLoading = false; comm.friendsErr = false; comm.friendsLoaded = false;
+    comm.shared = []; comm.sharedUser = ''; comm.sharedAt = 0; comm.sharedLoading = false; comm.sharedErr = false; comm.sharedLoaded = false;
+    comm.pings = []; comm.pingsAt = 0; comm.pingsLoading = false; comm.pingsLoaded = false;
+    comm.endorsed = {}; comm.endorsedAt = 0; comm.endorsedLoaded = false;
+    comm.likes = {}; comm.likesAt = {}; comm.likesLoading = {};
+    comm.lookup = { code: '', busy: false, state: 'idle', user: null, msg: '' };
+    comm.frTarget = ''; comm.frView = ''; comm.routePick = ''; comm.busy = '';
+  }
+  function commAfterChange() {
+    if (sheetMode === 'my') { renderTrustCard(); renderCommunityFriends(); }
+    if ($('profileModal') && !$('profileModal').hidden) renderProfileCommunity();
+    if (sheetMode === 'detail' && sheetTab === 'comments') renderComments();
+  }
+  function commIsPromotionCandidate(s) {
+    return !!(s && s.trust_level === 'normal' && ((s.endorsement_count || 0) >= 2 || (s.edit_count || 0) >= 10));
+  }
+  function trustBadgeEl(level, small) {
+    var lvl = (level === 'trusted' || level === 'caution') ? level : 'normal';
+    var b = ce('span', 'trust-badge ' + lvl + (small ? ' sm' : ''), TRUST_LABELS[lvl] || TRUST_LABELS.normal);
+    b.setAttribute('data-trust', lvl);
+    return b;
+  }
+  function renderActBadges(box, s) {
+    if (!box) return;
+    clearNode(box);
+    ACT_BADGES.forEach(function (b) {
+      var on = !!(s && b.test(s));
+      var chip = ce('span', 'act-badge ' + (on ? 'on' : 'off'));
+      chip.setAttribute('data-badge', b.id);
+      chip.setAttribute('data-on', on ? '1' : '0');
+      chip.setAttribute('aria-label', b.name + (on ? ' 획득' : ' 아직 미획득'));
+      chip.title = b.desc;
+      chip.appendChild(ce('i', 'ab-ico', on ? '✓' : ''));
+      chip.appendChild(ce('span', '', b.name));
+      box.appendChild(chip);
+    });
+  }
+
+  /* ── 신뢰 등급 카드(MY 탭) ── */
+  function renderTrustCard() {
+    var badge = $('myTrustBadge');
+    if (!badge) return;
+    var logged = !!(sb && auth.user);
+    var s = logged ? comm.summary : null;
+    var cand = $('myTrustCand'), desc = $('myTrustDesc'), codeEl = $('myFriendCode');
+    var stats = $('myTrustStats'), badges = $('myActBadges'), notice = $('myCommNotice');
+    var cp = $('myCodeCopy'), ip = $('myInviteCopy');
+    if (notice) { notice.hidden = !comm.sqlMissing; notice.textContent = COMMUNITY_SQL_NOTICE; }
+    var lvl = s ? (s.trust_level || 'normal') : 'normal';
+    badge.className = 'trust-badge ' + (lvl === 'trusted' || lvl === 'caution' ? lvl : 'normal');
+    badge.textContent = TRUST_LABELS[lvl] || TRUST_LABELS.normal;
+    badge.hidden = !logged;
+    var isCand = !!(s && commIsPromotionCandidate(s));
+    if (cand) cand.hidden = !isCand;
+    if (desc) desc.textContent = !logged ? '로그인하면 내 신뢰 등급과 친구 코드를 확인할 수 있어요.'
+      : (comm.sqlMissing && !s) ? COMMUNITY_SQL_NOTICE
+      : !s ? '내 신뢰 등급을 불러오는 중…'
+      : lvl === 'trusted' ? '신뢰 회원이에요 · 다른 회원 추천과 교차 측정 일치가 높아요.'
+      : lvl === 'caution' ? '주의 등급이에요 · 운영팀이 확인 중이에요.'
+      : isCand ? '추천과 측정이 쌓여 승급 후보예요 · 최고관리자가 확인 후 신뢰 회원으로 바꿔요.'
+      : '교차 측정 일치와 다른 회원 추천이 쌓이면 신뢰 회원 승급 후보가 돼요.';
+    var code = s && s.friend_code ? s.friend_code : '';
+    if (codeEl) codeEl.textContent = code || (logged && !comm.sqlMissing ? '발급 중…' : '—');
+    if (cp) { cp.disabled = !code; cp.hidden = !logged || !code; }
+    if (ip) { ip.disabled = !code; ip.hidden = !logged || !code; }
+    if (stats) {
+      clearNode(stats);
+      stats.hidden = !s;
+      if (s) {
+        [['추천', s.endorsement_count || 0], ['초대', s.invite_count || 0], ['보정', s.edit_count || 0], ['댓글', s.comment_count || 0]].forEach(function (p) {
+          var d = ce('div', 'mt-stat');
+          d.appendChild(ce('b', '', String(p[1])));
+          d.appendChild(ce('small', '', p[0]));
+          stats.appendChild(d);
+        });
+      }
+    }
+    renderActBadges(badges, s);
+  }
+
+  /* ── 프로필 모달: 신뢰 배지 · 활동 배지 ── */
+  function renderProfileCommunity() {
+    var row = $('pmTrustRow');
+    if (!row) return;
+    var logged = !!(sb && auth.user);
+    var s = logged ? comm.summary : null;
+    row.hidden = !logged;
+    var actBox = $('pmActBadges');
+    if (!logged) { if (actBox) clearNode(actBox); return; }
+    var lvl = s ? (s.trust_level || 'normal') : 'normal';
+    var badge = $('pmTrust');
+    if (badge) {
+      badge.className = 'trust-badge ' + (lvl === 'trusted' || lvl === 'caution' ? lvl : 'normal');
+      badge.textContent = TRUST_LABELS[lvl] || TRUST_LABELS.normal;
+    }
+    var cand = $('pmTrustCand');
+    if (cand) cand.hidden = !(s && commIsPromotionCandidate(s));
+    var code = $('pmCode');
+    if (code) code.textContent = (s && s.friend_code) ? s.friend_code : '—';
+    renderActBadges(actBox, s);
+  }
+
+  /* ── 친구 코드 복사 · 초대 링크 복사 ── */
+  function commCopyText(text, okMsg) {
+    if (!text) return;
+    copyText(text, function (ok) { toast(ok ? okMsg : '복사하지 못했어요 · 길게 눌러 직접 복사해 주세요'); });
+  }
+  function commCopyFriendCode() {
+    if (!comm.sqlMissing && !(sb && auth.user)) { openLoginModal(); return; }
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    var s = comm.summary;
+    if (!s || !s.friend_code) { toast('친구 코드를 아직 받지 못했어요 · 잠시 후 다시 시도해 주세요'); return; }
+    commCopyText(s.friend_code, '친구 코드를 복사했어요 · ' + s.friend_code);
+  }
+  function commCopyInviteLink() {
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    if (!(sb && auth.user)) { openLoginModal(); return; }
+    var s = comm.summary;
+    if (!s || !s.friend_code) { toast('초대 링크를 만들지 못했어요 · 잠시 후 다시 시도해 주세요'); return; }
+    var url = location.origin + location.pathname + '?ref=' + encodeURIComponent(s.friend_code);
+    commCopyText(url, '초대 링크를 복사했어요 · 친구가 링크로 들어와 로그인하면 자동으로 친구 요청이 생겨요');
+  }
+
+  /* ── ?ref= 초대 코드 감지 · 1회 자동 등록 ── */
+  function commCaptureInviteRef() {
+    try {
+      var q = new URLSearchParams(location.search);
+      var ref = String(q.get('ref') || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (/^KR-U-[A-Z0-9]{4,6}$/.test(ref)) {
+        comm.inviteRef = ref;
+        writeJson(COMM_INVITE_LS, ref);
+      } else {
+        var saved = String(readJson(COMM_INVITE_LS, '') || '').trim().toUpperCase();
+        if (/^KR-U-[A-Z0-9]{4,6}$/.test(saved)) comm.inviteRef = saved;
+      }
+    } catch (e) {}
+  }
+  function commTryInviteRef() {
+    if (!sb || !auth.user || !comm.inviteRef || comm._inviteBusy) return Promise.resolve(false);
+    var code = comm.inviteRef;
+    var doneKey = String(auth.user.id || '') + ':' + code;
+    var done = readJson(COMM_INVITE_DONE_LS, {});
+    if (!done || typeof done !== 'object') done = {};
+    if (done[doneKey]) { comm.inviteRef = ''; return Promise.resolve(false); }
+    comm._inviteBusy = true;
+    var p;
+    try { p = Promise.resolve(sb.rpc('accept_invite_ref', { p_code: code })); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (res) {
+      comm._inviteBusy = false;
+      if (res && res.error) {
+        if (commErrIsSqlMissing(res)) commMarkSqlMissing();
+        return false;
+      }
+      var d = res && res.data;
+      if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
+      if (Array.isArray(d)) d = d[0];
+      if (!d || d.ok === false) { comm.inviteRef = ''; return false; }
+      done[doneKey] = Date.now();
+      writeJson(COMM_INVITE_DONE_LS, done);
+      comm.inviteRef = '';
+      try { localStorage.removeItem(COMM_INVITE_LS); } catch (e) {}
+      var nick = String(d.inviter_nickname || '친구');
+      if (d.status === 'requested') toast(nick + ' 님에게 친구 요청이 생겼어요 · MY 탭에서 확인해 보세요');
+      else if (d.status === 'accepted' || d.status === 'friend') toast(nick + ' 님과 친구가 됐어요');
+      loadCommunity(true);
+      return true;
+    }, function () { comm._inviteBusy = false; return false; });
+  }
+
+  /* ── 불러오기 ── */
+  function loadCommunity(force) {
+    if (!sb || !auth.user) return Promise.resolve(false);
+    var uid = auth.user.id;
+    if (comm.summaryUser && comm.summaryUser !== uid) commReset();
+    comm.summaryUser = uid; comm.friendsUser = uid; comm.sharedUser = uid;
+    loadCommSummary(force);
+    loadCommFriends(force);
+    loadCommShared(force);
+    loadCommPings(force);
+    loadCommEndorsed(force);
+    return Promise.resolve(true);
+  }
+  function loadCommSummary(force) {
+    if (!sb || !auth.user) return Promise.resolve(false);
+    var now = Date.now();
+    if (!force && comm.summaryAt && now - comm.summaryAt < 12000) return Promise.resolve(true);
+    if (comm.summaryLoading) return Promise.resolve(false);
+    comm.summaryLoading = true;
+    var p;
+    try { p = Promise.resolve(sb.rpc('get_my_community_summary')); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (res) {
+      comm.summaryLoading = false;
+      if (res && res.error) {
+        comm.summaryAt = 0; comm.summaryErr = true;
+        if (commErrIsSqlMissing(res)) commMarkSqlMissing();
+        commAfterChange(); return false;
+      }
+      var d = res && res.data;
+      if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
+      if (Array.isArray(d)) d = d[0];
+      if (!d || !d.user_id) { comm.summaryErr = true; comm.summaryAt = 0; commAfterChange(); return false; }
+      comm.summary = {
+        user_id: String(d.user_id), nickname: String(d.nickname || '이웃'),
+        trust_level: (d.trust_level === 'trusted' || d.trust_level === 'caution') ? d.trust_level : 'normal',
+        friend_code: String(d.friend_code || ''),
+        endorsement_count: Number(d.endorsement_count) || 0, invite_count: Number(d.invite_count) || 0,
+        edit_count: Number(d.edit_count) || 0, comment_count: Number(d.comment_count) || 0
+      };
+      comm.summaryAt = Date.now(); comm.summaryErr = false;
+      commAfterChange(); return true;
+    }, function () { comm.summaryLoading = false; comm.summaryAt = 0; comm.summaryErr = true; commAfterChange(); return false; });
+  }
+  function loadCommFriends(force) {
+    if (!sb || !auth.user) return Promise.resolve(false);
+    var now = Date.now();
+    if (!force && comm.friendsAt && now - comm.friendsAt < 10000) return Promise.resolve(true);
+    if (comm.friendsLoading) return Promise.resolve(false);
+    comm.friendsLoading = true;
+    var p;
+    try { p = Promise.resolve(sb.rpc('list_my_friends')); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (res) {
+      comm.friendsLoading = false;
+      if (res && res.error) {
+        comm.friendsAt = 0; comm.friendsErr = true;
+        if (commErrIsSqlMissing(res)) commMarkSqlMissing();
+        commAfterChange(); return false;
+      }
+      var rows = Array.isArray(res && res.data) ? res.data : [];
+      comm.friends = rows.filter(function (r) { return r && r.friendship_id != null; }).map(function (r) {
+        return {
+          id: Number(r.friendship_id), direction: r.direction === 'in' ? 'in' : 'out', status: String(r.status || 'pending'),
+          other_user_id: String(r.other_user_id || ''), nickname: String(r.nickname || '이웃').slice(0, 20),
+          friend_code: String(r.friend_code || ''), trust_level: String(r.trust_level || 'normal'), created_at: String(r.created_at || '')
+        };
+      });
+      comm.friendsAt = Date.now(); comm.friendsLoaded = true; comm.friendsErr = false;
+      commAfterChange(); return true;
+    }, function () { comm.friendsLoading = false; comm.friendsAt = 0; comm.friendsErr = true; commAfterChange(); return false; });
+  }
+  function loadCommShared(force) {
+    if (!sb || !auth.user) return Promise.resolve(false);
+    var now = Date.now();
+    if (!force && comm.sharedAt && now - comm.sharedAt < 10000) return Promise.resolve(true);
+    if (comm.sharedLoading) return Promise.resolve(false);
+    comm.sharedLoading = true;
+    var p;
+    try {
+      p = Promise.resolve(sb.from('shared_routes').select('id,sender_id,recipient_id,title,stops,pace_mode,created_at').eq('recipient_id', auth.user.id).order('created_at', { ascending: false }).limit(30));
+    } catch (e) { p = Promise.reject(e); }
+    return p.then(function (res) {
+      comm.sharedLoading = false;
+      if (res && res.error) {
+        comm.sharedAt = 0; comm.sharedErr = true;
+        if (commErrIsSqlMissing(res)) commMarkSqlMissing();
+        commAfterChange(); return false;
+      }
+      comm.shared = ((res && res.data) || []).filter(function (r) { return r && r.id != null; });
+      comm.sharedAt = Date.now(); comm.sharedLoaded = true; comm.sharedErr = false;
+      commAfterChange(); return true;
+    }, function () { comm.sharedLoading = false; comm.sharedAt = 0; comm.sharedErr = true; commAfterChange(); return false; });
+  }
+  function loadCommPings(force) {
+    if (!sb || !auth.user) return Promise.resolve(false);
+    var now = Date.now();
+    if (!force && comm.pingsAt && now - comm.pingsAt < 8000) return Promise.resolve(true);
+    if (comm.pingsLoading) return Promise.resolve(false);
+    comm.pingsLoading = true;
+    var uid = auth.user.id;
+    var cols = 'id,user_id,recipient_id,lat,lon,expires_at,active,created_at';
+    var p1, p2;
+    try {
+      p1 = Promise.resolve(sb.from('location_pings').select(cols).eq('recipient_id', uid).eq('active', true).order('created_at', { ascending: false }).limit(30));
+      p2 = Promise.resolve(sb.from('location_pings').select(cols).eq('user_id', uid).eq('active', true).order('created_at', { ascending: false }).limit(30));
+    } catch (e) { comm.pingsLoading = false; return Promise.resolve(false); }
+    return Promise.all([p1, p2]).then(function (rs) {
+      comm.pingsLoading = false;
+      var e = (rs[0] && rs[0].error) || (rs[1] && rs[1].error);
+      if (e) {
+        comm.pingsAt = 0;
+        if (commErrIsSqlMissing({ error: e })) commMarkSqlMissing();
+        commAfterChange(); return false;
+      }
+      var map = {};
+      ((rs[0] && rs[0].data) || []).concat((rs[1] && rs[1].data) || []).forEach(function (r) { if (r && r.id != null) map[r.id] = r; });
+      comm.pings = Object.keys(map).map(function (k) { return map[k]; });
+      comm.pingsAt = Date.now(); comm.pingsLoaded = true;
+      commAfterChange(); return true;
+    }, function () { comm.pingsLoading = false; comm.pingsAt = 0; commAfterChange(); return false; });
+  }
+  function loadCommEndorsed(force) {
+    if (!sb || !auth.user) return Promise.resolve(false);
+    var now = Date.now();
+    if (!force && comm.endorsedAt && now - comm.endorsedAt < 15000) return Promise.resolve(true);
+    var p;
+    try { p = Promise.resolve(sb.from('trust_endorsements').select('target_user_id').eq('endorser_id', auth.user.id)); } catch (e) { p = Promise.reject(e); }
+    return p.then(function (res) {
+      if (res && res.error) { if (commErrIsSqlMissing(res)) commMarkSqlMissing(); return false; }
+      comm.endorsed = {};
+      ((res && res.data) || []).forEach(function (r) { if (r && r.target_user_id) comm.endorsed[String(r.target_user_id)] = true; });
+      comm.endorsedAt = Date.now(); comm.endorsedLoaded = true;
+      if (sheetMode === 'detail' && sheetTab === 'comments') renderComments();
+      return true;
+    }, function () { return false; });
+  }
+  function commRemoteReload(table) {
+    if (!sb || !auth.user) return;
+    commRemoteTables[table] = true;
+    if (commRemoteTimer) return;
+    commRemoteTimer = setTimeout(function () {
+      commRemoteTimer = 0;
+      var t = commRemoteTables; commRemoteTables = {};
+      if (!sb || !auth.user) return;
+      if (t.friendships) loadCommFriends(true);
+      if (t.shared_routes) loadCommShared(true);
+      if (t.location_pings) loadCommPings(true);
+    }, 350);
+  }
+  function commRemoteLikes(payload) {
+    if (!sb || !auth.user || !selectedId) return;
+    var row = (payload && (payload.new || payload.old)) || null;
+    if (!row || row.comment_id == null) return;
+    if (comm.likes[row.comment_id] == null) return;
+    loadCommentLikes(selectedId, true);
+  }
+
+  /* ── 친구 코드 검색 · 요청 · 수락 ── */
+  function commRelationWith(uid) {
+    for (var i = 0; i < comm.friends.length; i++) {
+      var f = comm.friends[i];
+      if (f.other_user_id === uid) {
+        if (f.status === 'accepted') return 'accepted';
+        if (f.status === 'blocked') return 'blocked';
+        return f.direction === 'out' ? 'out' : 'in';
+      }
+    }
+    return '';
+  }
+  function commFriendRow(uid) {
+    for (var i = 0; i < comm.friends.length; i++) if (comm.friends[i].other_user_id === uid) return comm.friends[i];
+    return null;
+  }
+  function commFriendOf(uid) {
+    var f = commFriendRow(uid);
+    return (f && f.status === 'accepted') ? f : null;
+  }
+  function commFriendNick(uid) {
+    var f = commFriendRow(uid);
+    return f ? f.nickname : '';
+  }
+  function commAvatar(nick) {
+    return ce('span', 'fr-ava', String(nick || '이웃').slice(0, 1));
+  }
+  function commSecTitle(text, n) {
+    var d = ce('div', 'fr-sec-t');
+    d.appendChild(ce('b', '', text));
+    if (n != null) d.appendChild(ce('span', 'fr-sec-n', String(n)));
+    return d;
+  }
+  function frSearch() {
+    if (!sb || !auth.user) { requireLoginForEdit('로그인하면 친구를 찾을 수 있어요'); return; }
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    if (comm.lookup.busy) return;
+    var inp = $('frCodeInput');
+    var code = String((inp ? inp.value : comm.lookup.code) || '').trim().toUpperCase().replace(/\s+/g, '');
+    comm.lookup.code = code;
+    if (code && !/^KR-U-/.test(code) && /^[A-Z0-9]{4,6}$/.test(code)) code = 'KR-U-' + code;
+    if (!/^KR-U-[A-Z0-9]{4,6}$/.test(code)) {
+      comm.lookup.state = 'error'; comm.lookup.user = null;
+      comm.lookup.msg = '친구 코드 형식을 확인해 주세요 (예: KR-U-AB12)';
+      renderCommunityFriends(); return;
+    }
+    comm.lookup.code = code;
+    comm.lookup.busy = true; comm.lookup.state = 'loading'; comm.lookup.msg = '';
+    renderCommunityFriends();
+    var p;
+    try { p = Promise.resolve(sb.rpc('lookup_friend_by_code', { p_code: code })); } catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      comm.lookup.busy = false;
+      if (res && res.error) {
+        if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+        comm.lookup.state = 'error'; comm.lookup.user = null;
+        comm.lookup.msg = '친구를 찾지 못했어요. 잠시 후 다시 시도해 주세요.';
+        renderCommunityFriends(); return;
+      }
+      var row = Array.isArray(res && res.data) ? res.data[0] : (res && res.data);
+      if (!row || !row.user_id) {
+        comm.lookup.state = 'notfound'; comm.lookup.user = null;
+        comm.lookup.msg = '그 코드의 친구를 찾지 못했어요 · 코드를 다시 확인해 주세요.';
+        renderCommunityFriends(); return;
+      }
+      if (String(row.user_id) === String(auth.user.id)) {
+        comm.lookup.state = 'notfound'; comm.lookup.user = null;
+        comm.lookup.msg = '내 친구 코드예요 · 친구에게 복사해 보내 주세요.';
+        renderCommunityFriends(); return;
+      }
+      comm.lookup.state = 'found';
+      comm.lookup.user = {
+        user_id: String(row.user_id), nickname: String(row.nickname || '이웃').slice(0, 20),
+        friend_code: String(row.friend_code || code), trust_level: String(row.trust_level || 'normal')
+      };
+      comm.lookup.msg = '';
+      renderCommunityFriends();
+    }, function () {
+      comm.lookup.busy = false; comm.lookup.state = 'error'; comm.lookup.user = null;
+      comm.lookup.msg = '네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      renderCommunityFriends();
+    });
+  }
+  function frSendRequest(targetUid) {
+    if (!requireLoginForEdit('로그인하면 친구 요청을 보낼 수 있어요')) return;
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    if (comm.busy) return;
+    comm.busy = 'req:' + targetUid;
+    renderCommunityFriends();
+    var p;
+    try {
+      p = Promise.resolve(sb.from('friendships').insert({ requester_id: auth.user.id, addressee_id: targetUid, status: 'pending' })
+        .select('id,requester_id,addressee_id,status,created_at'));
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      comm.busy = '';
+      if (res && res.error) {
+        var code = String(res.error.code || '');
+        if (code === '23505') { toast('이미 친구 요청을 보냈거나 친구예요'); loadCommFriends(true); }
+        else if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+        else toast('친구 요청을 보내지 못했어요. 잠시 후 다시 시도해 주세요.');
+        renderCommunityFriends(); return;
+      }
+      var nick = (comm.lookup.user && comm.lookup.user.nickname) || '친구';
+      toast(nick + ' 님에게 친구 요청을 보냈어요');
+      loadCommFriends(true);
+      loadCommSummary(true);
+      renderCommunityFriends();
+    }, function () { comm.busy = ''; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); renderCommunityFriends(); });
+  }
+  function frRespond(fid, action) {
+    if (!sb || !auth.user) return;
+    if (comm.busy) return;
+    comm.busy = 'fr:' + action + ':' + fid;
+    renderCommunityFriends();
+    var p;
+    try {
+      if (action === 'accept') {
+        p = Promise.resolve(sb.from('friendships').update({ status: 'accepted' }).eq('id', fid).eq('addressee_id', auth.user.id).select('id,status'));
+      } else {
+        p = Promise.resolve(sb.from('friendships').delete().eq('id', fid).select('id'));
+      }
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      comm.busy = '';
+      if (res && res.error) {
+        if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+        toast(action === 'accept' ? '친구 요청을 수락하지 못했어요' : '친구 요청을 처리하지 못했어요');
+        renderCommunityFriends(); return;
+      }
+      if (action === 'accept' && (!Array.isArray(res && res.data) || !res.data.length)) {
+        toast('이미 처리된 친구 요청이에요');
+        loadCommFriends(true); renderCommunityFriends(); return;
+      }
+      if (action === 'accept') toast('친구가 됐어요 · 이제 내 길과 위치를 나눌 수 있어요');
+      else if (action === 'reject') toast('친구 요청을 거절했어요');
+      else toast('친구 요청을 취소했어요');
+      comm.frTarget = ''; comm.frView = ''; comm.routePick = '';
+      loadCommFriends(true);
+      renderCommunityFriends();
+    }, function () { comm.busy = ''; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); renderCommunityFriends(); });
+  }
+
+  /* ── 내 길 공유: 민감한 이름(집·우리집 등)은 '출발지'/'도착지'로 가린다 ── */
+  function commPaceMode() { return GW.pace <= 1.0 ? 'slow' : (GW.pace >= 1.4 ? 'fast' : 'normal'); }
+  function commMaskPlaceLabel(label, role) {
+    var s = String(label == null ? '' : label).trim();
+    if (!s) return role === 'dest' ? '도착지' : '출발지';
+    if (COMM_SENSITIVE_RE.test(s)) return role === 'dest' ? '도착지' : '출발지';
+    return s.slice(0, 24);
+  }
+  function commMaskTitle(name, oLab, dLab) {
+    var s = String(name == null ? '' : name).trim();
+    var oRaw = String(oLab == null ? '' : oLab).trim(), dRaw = String(dLab == null ? '' : dLab).trim();
+    var oMasked = commMaskPlaceLabel(oRaw, 'origin'), dMasked = commMaskPlaceLabel(dRaw, 'dest');
+    if (!s) s = oMasked + ' → ' + dMasked;
+    if (oRaw && oRaw !== oMasked) s = s.split(oRaw).join('출발지');
+    if (dRaw && dRaw !== dMasked) s = s.split(dRaw).join('도착지');
+    s = s.replace(new RegExp(COMM_SENSITIVE_SRC, 'gi'), '출발지');
+    s = s.replace(/\s+/g, ' ').trim().slice(0, 40);
+    return s || '공유한 길';
+  }
+  function commBuildTitle(r) {
+    return commMaskTitle(r && r.name, (r && r.origin && r.origin.label) || '', (r && r.dest && r.dest.label) || '');
+  }
+  function commBuildStopText(r) {
+    return commMaskPlaceLabel(r && r.origin && r.origin.label, 'origin') + ' → ' + commMaskPlaceLabel(r && r.dest && r.dest.label, 'dest');
+  }
+  function commBuildSharedRoute(r) {
+    var o = (r && r.origin) || {}, d = (r && r.dest) || {};
+    var sigs = ((r && r.signals) || []).map(function (s) {
+      return { id: String(s.id), title: String(s.title || '횡단보도').slice(0, 40), road: String(s.road || '').slice(0, 60), lat: +s.lat, lon: +s.lon, region: String(s.region || '') };
+    });
+    var stops = {
+      v: 1,
+      origin: { label: commMaskPlaceLabel(o.label, 'origin'), lat: +o.lat, lon: +o.lon },
+      dest: { label: commMaskPlaceLabel(d.label, 'dest'), lat: +d.lat, lon: +d.lon },
+      signals: sigs,
+      path: (r && r.path && r.path.length >= 2) ? r.path : null,
+      road: (r && r.road) ? { src: 'osm-foot', distM: Math.round(+r.road.distM || 0), durSec: Math.round(+r.road.durSec || 0), at: +r.road.at || 0 } : null
+    };
+    return { title: commBuildTitle(r).slice(0, 40) || '공유한 길', stops: stops, pace_mode: commPaceMode() };
+  }
+  function frTogglePanel(uid, view) {
+    if (comm.frTarget === uid && comm.frView === view) { comm.frTarget = ''; comm.frView = ''; }
+    else { comm.frTarget = uid; comm.frView = view; }
+    comm.routePick = '';
+    renderCommunityFriends();
+  }
+  function frSendRoute(friendUid, routeId) {
+    if (!requireLoginForEdit('로그인해야 친구에게 길을 보낼 수 있어요')) return;
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    if (comm.busy) return;
+    var r = null;
+    GW.routes.forEach(function (x) { if (x.id === routeId) r = x; });
+    if (!r) { toast('보낼 내 길을 골라 주세요'); return; }
+    var payload = commBuildSharedRoute(r);
+    comm.busy = 'route';
+    renderCommunityFriends();
+    var p;
+    try {
+      p = Promise.resolve(sb.from('shared_routes').insert({
+        sender_id: auth.user.id, recipient_id: friendUid, title: payload.title, stops: payload.stops, pace_mode: payload.pace_mode
+      }).select('id,title,created_at'));
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      comm.busy = '';
+      if (res && res.error) {
+        if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+        toast('길을 보내지 못했어요. 잠시 후 다시 시도해 주세요.');
+        renderCommunityFriends(); return;
+      }
+      var nick = commFriendNick(friendUid) || '친구';
+      toast(nick + ' 님에게 ‘' + payload.title + '’을 보냈어요');
+      comm.frTarget = ''; comm.frView = ''; comm.routePick = '';
+      renderCommunityFriends();
+    }, function () { comm.busy = ''; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); renderCommunityFriends(); });
+  }
+  function commSharedSub(row) {
+    var st = (row && row.stops) || {};
+    if (typeof st === 'string') { try { st = JSON.parse(st); } catch (e) { st = {}; } }
+    var o = (st.origin && st.origin.label) || '출발지', d = (st.dest && st.dest.label) || '도착지';
+    var n = Array.isArray(st.signals) ? st.signals.length : 0;
+    var t = o + ' → ' + d;
+    if (n) t += ' · 신호 ' + n + '곳';
+    if (row.pace_mode === 'slow') t += ' · 느리게 걷기';
+    else if (row.pace_mode === 'fast') t += ' · 빠르게 걷기';
+    return t;
+  }
+  function frAdoptShared(id) {
+    var row = null;
+    comm.shared.forEach(function (x) { if (String(x.id) === String(id)) row = x; });
+    if (!row) { toast('공유받은 길을 찾지 못했어요'); return; }
+    var st = row.stops || {};
+    if (typeof st === 'string') { try { st = JSON.parse(st); } catch (e) { st = {}; } }
+    var o = st.origin, d = st.dest;
+    if (!gwValidLL(o) || !gwValidLL(d)) { toast('길 정보를 읽지 못했어요'); return; }
+    var sigs = [];
+    (Array.isArray(st.signals) ? st.signals : []).forEach(function (s) {
+      if (s && s.id && isNum(+s.lat) && isNum(+s.lon)) sigs.push({ id: String(s.id), title: String(s.title || '횡단보도').slice(0, 60), road: String(s.road || ''), lat: +s.lat, lon: +s.lon, region: String(s.region || '') });
+    });
+    var rec = {
+      id: gwUid('r'), name: String(row.title || '공유받은 길').slice(0, 30),
+      origin: { label: String(o.label || '출발지').slice(0, 24), lat: +o.lat, lon: +o.lon },
+      dest: { label: String(d.label || '도착지').slice(0, 24), lat: +d.lat, lon: +d.lon },
+      signals: sigs, updatedAt: Date.now()
+    };
+    var pth = gwReadPath(st.path);
+    if (pth) {
+      rec.path = pth;
+      if (st.road && isNum(+st.road.distM)) rec.road = { src: 'osm-foot', distM: Math.round(+st.road.distM || 0), durSec: Math.round(+st.road.durSec || 0), at: Date.now() };
+    }
+    GW.routes.push(rec);
+    gwSaveRoutes();
+    if (sheetMode === 'trips') gwRenderTrips();
+    addActivity('친구가 공유한 길을 담음: ' + rec.name);
+    toast('내 길에 담았어요 · ‘내 길’ 탭에서 확인해 보세요');
+  }
+
+  /* ── 한시적 위치 알리기: 1회(3분) / 15분 / 30분 · 원클릭 끄기 ── */
+  function commPingValid(p) {
+    if (!p) return false;
+    if (p.active === false) return false;
+    var t = Date.parse(p.expires_at);
+    return isFinite(t) && t > Date.now();
+  }
+  function commFmtLeft(expiresAt) {
+    var t = Date.parse(expiresAt);
+    if (!isFinite(t)) return '곧 만료';
+    var ms = t - Date.now();
+    if (ms <= 0) return '만료됨';
+    return Math.ceil(ms / 60000) + '분 남음';
+  }
+  function frSendLocation(friendUid, mode) {
+    if (!sb || !auth.user) { requireLoginForEdit('로그인하면 위치를 보낼 수 있어요'); return; }
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    if (comm.busy) return;
+    var ttl = COMM_PING_TTL[mode] || COMM_PING_TTL.once;
+    comm.busy = 'loc:' + mode;
+    renderCommunityFriends();
+    geoLocate(function (pos) {
+      var lat = +Number(pos.lat).toFixed(6), lon = +Number(pos.lon).toFixed(6);
+      if (!isNum(lat) || !isNum(lon)) { comm.busy = ''; toast('위치를 확인하지 못했어요'); renderCommunityFriends(); return; }
+      var exp = new Date(Date.now() + ttl).toISOString();
+      var p;
+      try {
+        p = Promise.resolve(sb.from('location_pings').insert({ user_id: auth.user.id, recipient_id: friendUid, lat: lat, lon: lon, expires_at: exp, active: true })
+          .select('id,user_id,recipient_id,lat,lon,expires_at,active,created_at'));
+      } catch (e) { p = Promise.reject(e); }
+      p.then(function (res) {
+        comm.busy = '';
+        if (res && res.error) {
+          if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+          toast('위치를 보내지 못했어요. 잠시 후 다시 시도해 주세요.');
+          renderCommunityFriends(); return;
+        }
+        var nick = commFriendNick(friendUid) || '친구';
+        if (mode === 'once') toast(nick + ' 님에게 지금 위치를 보냈어요 · 3분 뒤 자동 만료');
+        else if (mode === 'm15') toast(nick + ' 님에게 15분 공유를 시작했어요 · ‘공유 끄기’로 언제든 중단');
+        else toast(nick + ' 님에게 30분 공유를 시작했어요 · ‘공유 끄기’로 언제든 중단');
+        comm.frTarget = ''; comm.frView = '';
+        loadCommPings(true);
+        renderCommunityFriends();
+      }, function () { comm.busy = ''; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); renderCommunityFriends(); });
+    }, function (err) {
+      comm.busy = '';
+      toast(geoErrMessage(err || {}));
+      renderCommunityFriends();
+    });
+  }
+  function frTurnOffLocation() {
+    if (!sb || !auth.user) return;
+    if (comm.busy) return;
+    comm.busy = 'loc:off';
+    renderCommunityFriends();
+    var p;
+    try { p = Promise.resolve(sb.from('location_pings').update({ active: false }).eq('user_id', auth.user.id).eq('active', true).select('id')); }
+    catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      comm.busy = '';
+      if (res && res.error) {
+        if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+        toast('위치 공유를 끄지 못했어요. 잠시 후 다시 시도해 주세요.');
+        renderCommunityFriends(); return;
+      }
+      toast('위치 공유를 껐어요 · 이제 친구에게 내 위치가 보이지 않아요');
+      loadCommPings(true);
+      renderCommunityFriends();
+    }, function () { comm.busy = ''; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); renderCommunityFriends(); });
+  }
+  function frViewPingOnMap(p) {
+    if (!p) return;
+    var lat = +p.lat, lon = +p.lon;
+    if (!isNum(lat) || !isNum(lon)) return;
+    comm.lastPingViewed = { id: p.id, lat: lat, lon: lon };
+    backToHomeSheet('min');
+    setTimeout(function () { try { centerMapOnPoint(lat, lon, 4); } catch (e) {} }, 80);
+    toast('친구가 보낸 위치를 지도에 표시했어요 · ' + commFmtLeft(p.expires_at));
+  }
+
+  /* ── 댓글 공감(👍 맞아요) · 신뢰 추천 ── */
+  function commentLikeCount(cid) { var l = cid != null ? comm.likes[cid] : null; return l ? l.count : 0; }
+  function commentLikedByMe(cid) { var l = cid != null ? comm.likes[cid] : null; return !!(l && l.mine); }
+  function loadCommentLikes(sigId, force) {
+    if (!sb || !sigId) return Promise.resolve(false);
+    if (comm.sqlMissing) return Promise.resolve(false);
+    var now = Date.now();
+    if (!force && comm.likesAt[sigId] && now - comm.likesAt[sigId] < 8000) return Promise.resolve(true);
+    if (comm.likesLoading[sigId]) return comm.likesLoading[sigId];
+    var arr = readComments(sigId).filter(function (c) { return c && c.comment_id != null; });
+    var ids = arr.map(function (c) { return c.comment_id; });
+    if (!ids.length) { comm.likesAt[sigId] = now; return Promise.resolve(true); }
+    comm.likesAt[sigId] = now;
+    var p;
+    try { p = Promise.resolve(sb.from('comment_likes').select('comment_id,user_id').in('comment_id', ids)); }
+    catch (e) { delete comm.likesLoading[sigId]; return Promise.resolve(false); }
+    p = p.then(function (res) {
+      delete comm.likesLoading[sigId];
+      if (res && res.error) {
+        comm.likesAt[sigId] = 0;
+        if (commErrIsSqlMissing(res)) commMarkSqlMissing();
+        return false;
+      }
+      var map = {};
+      ((res && res.data) || []).forEach(function (r) {
+        var cid = Number(r.comment_id);
+        if (!map[cid]) map[cid] = { count: 0, mine: false };
+        map[cid].count += 1;
+        if (auth.user && r.user_id === auth.user.id) map[cid].mine = true;
+      });
+      ids.forEach(function (cid) { comm.likes[cid] = map[cid] || { count: 0, mine: false }; });
+      if (sheetMode === 'detail' && sheetTab === 'comments' && selectedId === sigId) renderComments();
+      return true;
+    }, function () { delete comm.likesLoading[sigId]; comm.likesAt[sigId] = 0; return false; });
+    comm.likesLoading[sigId] = p;
+    return p;
+  }
+  function toggleCommentLike(cid) {
+    if (cid == null) return;
+    if (!requireLoginForEdit('로그인하면 제보에 공감할 수 있어요')) return;
+    if (!sb || !auth.user) return;
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    var cur = comm.likes[cid] || { count: 0, mine: false };
+    var next = { count: Math.max(0, cur.count + (cur.mine ? -1 : 1)), mine: !cur.mine };
+    comm.likes[cid] = next;
+    commAfterChange();
+    var p;
+    try {
+      if (cur.mine) p = Promise.resolve(sb.from('comment_likes').delete().eq('comment_id', cid).eq('user_id', auth.user.id).select('comment_id'));
+      else p = Promise.resolve(sb.from('comment_likes').insert({ comment_id: cid, user_id: auth.user.id }).select('comment_id'));
+    } catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      if (res && res.error) {
+        comm.likes[cid] = cur;
+        var code = String(res.error.code || '');
+        if (code === '23505' && !cur.mine) comm.likes[cid] = { count: Math.max(cur.count, 1), mine: true };
+        else if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+        else toast('공감을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        commAfterChange(); return;
+      }
+      loadCommentLikes(selectedId, true);
+    }, function () { comm.likes[cid] = cur; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); commAfterChange(); });
+  }
+  function endorseAuthor(targetUid) {
+    if (!targetUid) return;
+    if (!requireLoginForEdit('로그인하면 다른 회원을 신뢰 추천할 수 있어요')) return;
+    if (auth.user && String(targetUid) === String(auth.user.id)) { toast('본인은 추천할 수 없어요'); return; }
+    if (comm.endorsed[targetUid]) return;
+    if (comm.sqlMissing) { toast(COMMUNITY_SQL_NOTICE); return; }
+    comm.endorsed[targetUid] = true;
+    commAfterChange();
+    var p;
+    try { p = Promise.resolve(sb.from('trust_endorsements').insert({ target_user_id: targetUid, endorser_id: auth.user.id }).select('target_user_id')); }
+    catch (e) { p = Promise.reject(e); }
+    p.then(function (res) {
+      if (res && res.error) {
+        var code = String(res.error.code || '');
+        if (code === '23505') { comm.endorsed[targetUid] = true; commAfterChange(); return; }
+        delete comm.endorsed[targetUid];
+        if (commErrIsSqlMissing(res)) { commMarkSqlMissing(); return; }
+        toast('신뢰 추천을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.');
+        commAfterChange(); return;
+      }
+      toast('신뢰 추천을 보냈어요 · 운영팀이 승급 후보로 확인해요');
+      commAfterChange();
+    }, function () { delete comm.endorsed[targetUid]; toast('네트워크에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.'); commAfterChange(); });
+  }
+
+  /* ── MY 탭 「친구 · 공유」 카드 ── */
+  function buildLookupBox() {
+    var box = ce('div', 'fr-lookup'); box.id = 'frLookupBox';
+    var L = comm.lookup;
+    if (L.state === 'loading') { box.appendChild(ce('div', 'fr-empty', '친구 코드를 찾고 있어요…')); return box; }
+    if (L.state === 'notfound' || L.state === 'error') { box.appendChild(ce('div', 'fr-lookup-msg', L.msg || '친구를 찾지 못했어요')); return box; }
+    if (L.state === 'found' && L.user) {
+      var u = L.user;
+      var row = ce('div', 'fr-row fr-lookup-row');
+      row.appendChild(commAvatar(u.nickname));
+      var mid = ce('div', 'fr-mid');
+      var nm = ce('div', 'fr-name');
+      nm.appendChild(ce('b', '', u.nickname || '이웃'));
+      nm.appendChild(trustBadgeEl(u.trust_level, true));
+      mid.appendChild(nm);
+      mid.appendChild(ce('span', 'fr-sub', u.friend_code || ''));
+      row.appendChild(mid);
+      var rel = commRelationWith(u.user_id);
+      if (rel === 'accepted') row.appendChild(ce('span', 'fr-rel', '이미 친구'));
+      else if (rel === 'out') row.appendChild(ce('span', 'fr-rel', '요청 보냄'));
+      else if (rel === 'blocked') row.appendChild(ce('span', 'fr-rel', '연결할 수 없음'));
+      else if (rel === 'in') {
+        var f = commFriendRow(u.user_id);
+        var ok = ce('button', 'tk-btn ok fr-accept', '수락'); ok.type = 'button'; ok.setAttribute('data-act', 'fr-accept-lookup');
+        ok.disabled = !!comm.busy;
+        ok.addEventListener('click', function () { if (f) frRespond(f.id, 'accept'); });
+        row.appendChild(ok);
+      } else {
+        var rb = ce('button', 'tk-btn primary fr-request', comm.busy === 'req:' + u.user_id ? '보내는 중…' : '친구 요청');
+        rb.type = 'button'; rb.setAttribute('data-act', 'fr-request');
+        rb.disabled = !!comm.busy;
+        rb.addEventListener('click', function () { frSendRequest(u.user_id); });
+        row.appendChild(rb);
+      }
+      box.appendChild(row);
+    }
+    return box;
+  }
+  function buildFriendPanel(f) {
+    var panel = ce('div', 'fr-panel'); panel.setAttribute('data-panel', comm.frView); panel.setAttribute('data-uid', f.other_user_id);
+    if (comm.frView === 'route') {
+      panel.appendChild(ce('div', 'fr-panel-t', f.nickname + ' 님에게 내 길 보내기'));
+      if (!GW.routes.length) {
+        panel.appendChild(ce('div', 'fr-empty', '저장된 내 길이 없어요 · ‘내 길’ 탭에서 먼저 길을 만들어 주세요.'));
+      } else {
+        var list = ce('div', 'fr-route-list');
+        GW.routes.forEach(function (r) {
+          var on = comm.routePick === r.id;
+          var b = ce('button', 'fr-route-pick' + (on ? ' on' : ''), ''); b.type = 'button'; b.setAttribute('data-route', r.id);
+          b.appendChild(ce('b', '', commBuildTitle(r)));
+          b.appendChild(ce('span', '', commBuildStopText(r) + ' · 신호 ' + (r.signals ? r.signals.length : 0) + '곳'));
+          b.addEventListener('click', function () { comm.routePick = on ? '' : r.id; renderCommunityFriends(); });
+          list.appendChild(b);
+        });
+        panel.appendChild(list);
+        panel.appendChild(ce('p', 'fr-note', '‘집’·‘우리집’ 같은 민감한 이름은 ‘출발지’로 가려서 보내요.'));
+        var picked = null;
+        GW.routes.forEach(function (x) { if (x.id === comm.routePick) picked = x; });
+        if (picked) {
+          var send = ce('button', 'tk-btn ok fr-send-route', comm.busy === 'route' ? '보내는 중…' : '‘' + commBuildTitle(picked) + '’ 보내기');
+          send.type = 'button'; send.id = 'frSendRouteBtn'; send.setAttribute('data-act', 'fr-send-route');
+          send.disabled = !!comm.busy;
+          send.addEventListener('click', function () { frSendRoute(f.other_user_id, picked.id); });
+          panel.appendChild(send);
+        }
+      }
+    } else if (comm.frView === 'loc') {
+      panel.appendChild(ce('div', 'fr-panel-t', f.nickname + ' 님에게 지금 위치 알리기'));
+      var opts = ce('div', 'fr-loc-opts');
+      [['once', '1회 보내기', '지금 한 번 · 3분 뒤 자동 만료'], ['m15', '15분 공유', '15분 동안만 보여요'], ['m30', '30분 공유', '30분 동안만 보여요']].forEach(function (o) {
+        var b = ce('button', 'fr-loc-opt' + (comm.busy === 'loc:' + o[0] ? ' on' : ''), ''); b.type = 'button'; b.setAttribute('data-mode', o[0]);
+        b.appendChild(ce('b', '', o[1]));
+        b.appendChild(ce('span', '', o[2]));
+        b.disabled = !!comm.busy;
+        b.addEventListener('click', function () { frSendLocation(f.other_user_id, o[0]); });
+        opts.appendChild(b);
+      });
+      panel.appendChild(opts);
+      panel.appendChild(ce('p', 'fr-note', '한시적이에요 · 상시 추적 없음 · 보낸 뒤 ‘공유 끄기’로 바로 중단할 수 있어요'));
+    }
+    var close = ce('button', 'fr-panel-close', '닫기'); close.type = 'button'; close.setAttribute('data-act', 'fr-panel-close');
+    close.addEventListener('click', function () { comm.frTarget = ''; comm.frView = ''; comm.routePick = ''; renderCommunityFriends(); });
+    panel.appendChild(close);
+    return panel;
+  }
+  function renderCommunityFriends() {
+    var body = $('myFriendsBody');
+    if (!body) return;
+    clearNode(body);
+    if (comm.sqlMissing) {
+      body.appendChild(ce('div', 'comm-notice', COMMUNITY_SQL_NOTICE));
+      return;
+    }
+    if (!(sb && auth.user)) {
+      body.appendChild(ce('div', 'tk-gate-msg', '로그인하면 친구 코드로 친구를 맺고 내 길·위치를 나눌 수 있어요'));
+      var lb = ce('button', 'tk-btn primary tk-login', '로그인'); lb.type = 'button';
+      lb.addEventListener('click', function () { openLoginModal(); });
+      body.appendChild(lb);
+      return;
+    }
+    var uid = auth.user.id;
+    var sub = $('myFrSub');
+    if (sub) sub.textContent = (comm.friends.filter(function (f) { return f.status === 'accepted'; }).length ? '친구 ' + comm.friends.filter(function (f) { return f.status === 'accepted'; }).length + '명 · ' : '') + '친구 코드로 친구를 맺고 내 길·위치를 나눠요';
+
+    /* 친구 코드 검색 */
+    var sr = ce('div', 'fr-search');
+    var inp = ce('input', 'fr-input'); inp.type = 'text'; inp.id = 'frCodeInput'; inp.maxLength = 14;
+    inp.placeholder = '친구 코드 (예: KR-U-AB12)'; inp.autocomplete = 'off'; inp.setAttribute('aria-label', '친구 코드');
+    inp.value = comm.lookup.code || '';
+    inp.addEventListener('input', function () { comm.lookup.code = inp.value; });
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); frSearch(); } });
+    var goB = ce('button', 'tk-btn primary fr-go', comm.lookup.busy ? '찾는 중…' : '찾기'); goB.type = 'button'; goB.id = 'frSearchBtn';
+    goB.disabled = !!comm.lookup.busy;
+    goB.addEventListener('click', function () { frSearch(); });
+    sr.appendChild(inp); sr.appendChild(goB);
+    body.appendChild(sr);
+    if (comm.lookup.state !== 'idle') body.appendChild(buildLookupBox());
+
+    var accepted = comm.friends.filter(function (f) { return f.status === 'accepted'; });
+    var incoming = comm.friends.filter(function (f) { return f.status === 'pending' && f.direction === 'in'; });
+    var outgoing = comm.friends.filter(function (f) { return f.status === 'pending' && f.direction === 'out'; });
+
+    /* 받은 요청 */
+    if (incoming.length) {
+      body.appendChild(commSecTitle('받은 친구 요청', incoming.length));
+      var inList = ce('div', 'fr-list');
+      incoming.forEach(function (f) {
+        var row = ce('div', 'fr-row'); row.setAttribute('data-fid', f.id); row.setAttribute('data-uid', f.other_user_id);
+        row.appendChild(commAvatar(f.nickname));
+        var mid = ce('div', 'fr-mid');
+        var nm = ce('div', 'fr-name'); nm.appendChild(ce('b', '', f.nickname)); nm.appendChild(trustBadgeEl(f.trust_level, true));
+        mid.appendChild(nm); mid.appendChild(ce('span', 'fr-sub', '친구 요청을 보냈어요'));
+        row.appendChild(mid);
+        var acts = ce('div', 'fr-acts');
+        var ok = ce('button', 'tk-btn ok fr-accept', '수락'); ok.type = 'button'; ok.setAttribute('data-act', 'fr-accept'); ok.disabled = !!comm.busy;
+        ok.addEventListener('click', function () { frRespond(f.id, 'accept'); });
+        var no = ce('button', 'tk-btn fr-reject', '거절'); no.type = 'button'; no.setAttribute('data-act', 'fr-reject'); no.disabled = !!comm.busy;
+        no.addEventListener('click', function () { frRespond(f.id, 'reject'); });
+        acts.appendChild(ok); acts.appendChild(no);
+        row.appendChild(acts);
+        inList.appendChild(row);
+      });
+      body.appendChild(inList);
+    }
+
+    /* 보낸 요청 */
+    if (outgoing.length) {
+      body.appendChild(commSecTitle('보낸 친구 요청', outgoing.length));
+      var outList = ce('div', 'fr-list');
+      outgoing.forEach(function (f) {
+        var row = ce('div', 'fr-row'); row.setAttribute('data-fid', f.id); row.setAttribute('data-uid', f.other_user_id);
+        row.appendChild(commAvatar(f.nickname));
+        var mid = ce('div', 'fr-mid');
+        var nm = ce('div', 'fr-name'); nm.appendChild(ce('b', '', f.nickname)); nm.appendChild(trustBadgeEl(f.trust_level, true));
+        mid.appendChild(nm); mid.appendChild(ce('span', 'fr-sub', '수락을 기다리는 중'));
+        row.appendChild(mid);
+        var can = ce('button', 'tk-btn fr-cancel', '취소'); can.type = 'button'; can.setAttribute('data-act', 'fr-cancel'); can.disabled = !!comm.busy;
+        can.addEventListener('click', function () { frRespond(f.id, 'cancel'); });
+        row.appendChild(can);
+        outList.appendChild(row);
+      });
+      body.appendChild(outList);
+    }
+
+    /* 친구 목록 */
+    body.appendChild(commSecTitle('친구', accepted.length));
+    if (!accepted.length) {
+      body.appendChild(ce('div', 'fr-empty', comm.friendsLoading ? '친구 목록을 불러오는 중…' : '아직 친구가 없어요 · 위에서 친구 코드를 찾아 요청하거나 초대 링크를 보내 보세요.'));
+    } else {
+      var fl = ce('div', 'fr-list');
+      accepted.forEach(function (f) {
+        var row = ce('div', 'fr-row fr-friend'); row.setAttribute('data-uid', f.other_user_id);
+        row.appendChild(commAvatar(f.nickname));
+        var mid = ce('div', 'fr-mid');
+        var nm = ce('div', 'fr-name'); nm.appendChild(ce('b', '', f.nickname)); nm.appendChild(trustBadgeEl(f.trust_level, true));
+        mid.appendChild(nm);
+        mid.appendChild(ce('span', 'fr-sub', '친구' + (f.friend_code ? ' · ' + f.friend_code : '')));
+        row.appendChild(mid);
+        var acts = ce('div', 'fr-acts');
+        var rb = ce('button', 'fr-act-btn' + (comm.frTarget === f.other_user_id && comm.frView === 'route' ? ' on' : ''), '내 길 공유');
+        rb.type = 'button'; rb.setAttribute('data-act', 'fr-share-route');
+        rb.addEventListener('click', function () { frTogglePanel(f.other_user_id, 'route'); });
+        var lb2 = ce('button', 'fr-act-btn' + (comm.frTarget === f.other_user_id && comm.frView === 'loc' ? ' on' : ''), '위치 보내기');
+        lb2.type = 'button'; lb2.setAttribute('data-act', 'fr-share-loc');
+        lb2.addEventListener('click', function () { frTogglePanel(f.other_user_id, 'loc'); });
+        acts.appendChild(rb); acts.appendChild(lb2);
+        row.appendChild(acts);
+        fl.appendChild(row);
+        if (comm.frTarget === f.other_user_id && comm.frView) fl.appendChild(buildFriendPanel(f));
+      });
+      body.appendChild(fl);
+    }
+
+    /* 내 위치 공유 중 (원클릭 끄기) */
+    var myPings = comm.pings.filter(function (p) { return p.user_id === uid && commPingValid(p); });
+    if (myPings.length) {
+      body.appendChild(commSecTitle('내 위치 공유 중', myPings.length));
+      var pl = ce('div', 'fr-list');
+      myPings.forEach(function (p) {
+        var row = ce('div', 'fr-row fr-ping mine'); row.setAttribute('data-ping', p.id);
+        row.appendChild(ce('span', 'fr-ping-ico', '📍'));
+        var mid = ce('div', 'fr-mid');
+        var nm = ce('div', 'fr-name'); nm.appendChild(ce('b', '', commFriendNick(p.recipient_id) || '친구')); nm.appendChild(ce('span', 'fr-sub-inline', '님에게'));
+        mid.appendChild(nm);
+        mid.appendChild(ce('span', 'fr-sub', commFmtLeft(p.expires_at) + ' · ' + Number(p.lat).toFixed(4) + ', ' + Number(p.lon).toFixed(4)));
+        row.appendChild(mid);
+        pl.appendChild(row);
+      });
+      body.appendChild(pl);
+      var offB = ce('button', 'fr-off-btn', comm.busy === 'loc:off' ? '끄는 중…' : '공유 끄기'); offB.type = 'button'; offB.id = 'frLocOff';
+      offB.disabled = !!comm.busy;
+      offB.addEventListener('click', function () { frTurnOffLocation(); });
+      body.appendChild(offB);
+      body.appendChild(ce('p', 'fr-note', '위치는 수락된 친구에게만 보이고, 시간이 지나면 자동으로 사라져요 · 상시 추적 없음'));
+    }
+
+    /* 친구가 보낸 위치 */
+    var recvPings = comm.pings.filter(function (p) { return p.recipient_id === uid && commPingValid(p); });
+    if (recvPings.length) {
+      body.appendChild(commSecTitle('친구가 보낸 위치', recvPings.length));
+      var rpl = ce('div', 'fr-list');
+      recvPings.forEach(function (p) {
+        var row = ce('div', 'fr-row fr-ping'); row.setAttribute('data-ping', p.id);
+        row.appendChild(ce('span', 'fr-ping-ico', '📡'));
+        var mid = ce('div', 'fr-mid');
+        var nm = ce('div', 'fr-name'); nm.appendChild(ce('b', '', commFriendNick(p.user_id) || '친구')); nm.appendChild(ce('span', 'fr-sub-inline', '님이 보냄'));
+        mid.appendChild(nm);
+        mid.appendChild(ce('span', 'fr-sub', commFmtLeft(p.expires_at) + ' · ' + Number(p.lat).toFixed(4) + ', ' + Number(p.lon).toFixed(4)));
+        row.appendChild(mid);
+        var vb = ce('button', 'tk-btn fr-viewmap', '지도에서 보기'); vb.type = 'button'; vb.setAttribute('data-act', 'fr-view-ping');
+        vb.addEventListener('click', function () { frViewPingOnMap(p); });
+        row.appendChild(vb);
+        rpl.appendChild(row);
+      });
+      body.appendChild(rpl);
+    }
+
+    /* 받은 내 길 */
+    body.appendChild(commSecTitle('받은 내 길', comm.shared.length));
+    if (!comm.shared.length) {
+      body.appendChild(ce('div', 'fr-empty', comm.sharedLoading ? '받은 길을 불러오는 중…' : '친구가 보낸 길이 여기에 모여요 · ‘내 길에 담기’를 누르면 바로 추가돼요.'));
+    } else {
+      var shl = ce('div', 'fr-list');
+      comm.shared.forEach(function (row2) {
+        var card = ce('div', 'fr-shared'); card.setAttribute('data-shared', row2.id);
+        var top = ce('div', 'fr-sh-top');
+        top.appendChild(ce('b', 'fr-sh-title', String(row2.title || '공유받은 길')));
+        top.appendChild(ce('span', 'fr-sh-when', fmtWhen(Date.parse(row2.created_at) || Date.now())));
+        card.appendChild(top);
+        card.appendChild(ce('span', 'fr-sh-sub', (commFriendNick(row2.sender_id) || '친구') + ' 님이 보냄 · ' + commSharedSub(row2)));
+        var ab = ce('button', 'tk-btn ok fr-adopt', '내 길에 담기'); ab.type = 'button'; ab.setAttribute('data-act', 'fr-adopt');
+        ab.addEventListener('click', function () { frAdoptShared(row2.id); });
+        card.appendChild(ab);
+        shl.appendChild(card);
+      });
+      body.appendChild(shl);
+    }
+
+    body.appendChild(ce('p', 'fr-note', '🔒 수락된 친구에게만 보여요 · 이메일은 서로에게 보이지 않아요 · 위치는 한시적이며 언제든 끌 수 있어요'));
   }
 
   /* ─────────── 내 문의 (support_tickets) — 조회 · 수정 · 삭제 · 운영팀 답장 알림 ───────────
@@ -3913,6 +5016,7 @@
     renderProfile();
     $('profileModal').hidden = false;
     syncModalClass();
+    if (sb && auth.user) loadCommunity(false);
   }
   function closeProfile() {
     $('profileModal').hidden = true;
@@ -3986,6 +5090,7 @@
     }
     var lo = $('pmLogout');
     lo.hidden = !cloudUser;
+    renderProfileCommunity();
   }
   function saveNickname() {
     var v = $('pmNick').value.trim().slice(0, 12);
@@ -4455,6 +5560,9 @@
     setText($('myFavN2'), String(Object.keys(favs).length));
     renderMyTickets();
     if (sb && auth.user) loadMyTickets(false);
+    renderTrustCard();
+    renderCommunityFriends();
+    if (sb && auth.user) loadCommunity(false);
     var wrap = $('myFavs');
     if (!wrap) return;
     clearNode(wrap);
@@ -6701,10 +7809,11 @@
       sb = window.supabase.createClient(c.url, c.key);
       sb.auth.getSession().then(function (res) {
         if (res && res.data && res.data.session && res.data.session.user) setCloudUser(res.data.session.user);
+        else if (comm.inviteRef) toast('친구 초대 코드가 있어요 · 로그인하면 자동으로 친구 요청이 생겨요');
       }).catch(function () {});
       sb.auth.onAuthStateChange(function (ev, session) {
         if (session && session.user) setCloudUser(session.user);
-        else { auth.user = null; auth.nick = ''; resetMyTickets(); updateAuthUI(); }
+        else { auth.user = null; auth.nick = ''; resetMyTickets(); commReset(); updateAuthUI(); }
       });
       cloudStart();
     } catch (e) { CFG.ready = false; }
@@ -6716,6 +7825,8 @@
     updateNationPane();
     if (!$('profileModal').hidden) renderProfile();
     loadMyTickets(true);
+    commTryInviteRef();
+    loadCommunity(true);
   }
   function cloudSaveSignal(it, cfg, note) {
     if (!sb || !auth.user || it.locked) return;
@@ -6797,6 +7908,10 @@
         .on('postgres_changes', { event: '*', schema: 'public', table: 'site_settings' }, function (payload) { onRemoteSetting(payload); })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'signal_comments' }, function (payload) { applyRemoteComment(payload); })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, function (payload) { applyRemoteTicket(payload); })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'friendships' }, function () { commRemoteReload('friendships'); })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'shared_routes' }, function () { commRemoteReload('shared_routes'); })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'location_pings' }, function () { commRemoteReload('location_pings'); })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'comment_likes' }, function (payload) { commRemoteLikes(payload); })
         .subscribe(function (status) { CFG.live = (status === 'SUBSCRIBED'); });
     } catch (e) { cloudChannel = null; }
   }
@@ -7000,8 +8115,10 @@
     loginSeq++;
     auth.user = null; auth.nick = '';
     resetMyTickets();
+    commReset();
     closeProfile();
     updateAuthUI();
+    if (sheetMode === 'my') { renderTrustCard(); renderCommunityFriends(); }
     updateNationPane(); updateNearbyList();
     toast('로그아웃했어요');
   }
@@ -7417,6 +8534,8 @@
 
     // MY 탭 대시보드 — 카드·아이콘 버튼·공지·설정이 각자 정확한 화면으로 이동한다
     $('mySettings').addEventListener('click', function () { if (hasProfileNow()) openProfile(); else openLoginModal(); });
+    on($('myCodeCopy'), 'click', function () { commCopyFriendCode(); });
+    on($('myInviteCopy'), 'click', function () { commCopyInviteLink(); });
     $('myAva').addEventListener('click', function () { if (hasProfileNow()) openProfile(); else openLoginModal(); });
     $('myCardFix').addEventListener('click', function () { openSubView('myfix'); });
     $('myCardCmt').addEventListener('click', function () { openSubView('mycmt'); });
@@ -7530,6 +8649,7 @@
   function boot() {
     sheetEl = $('sheet');
     initLiveConfig();
+    commCaptureInviteRef();
     loadLocalState();
     gwInit();
     bindUI();
@@ -10466,6 +11586,23 @@
     loadMyTickets: function (force) { return loadMyTickets(force !== false); },
     markTicketRead: function (no) { markTicketRead(no); return true; },
     cloudComments: function (id) { return readComments(id || selectedId); },
+    /* 검증용: 커뮤니티 Phase 2 상태 · 강제 새로고침 */
+    community: function () {
+      var notice = $('myCommNotice');
+      return {
+        sqlMissing: comm.sqlMissing, noticeText: COMMUNITY_SQL_NOTICE,
+        noticeShown: !!(notice && !notice.hidden), noticeDom: notice ? notice.textContent : '',
+        summary: comm.summary, friends: comm.friends, shared: comm.shared, pings: comm.pings,
+        endorsed: Object.keys(comm.endorsed), likes: comm.likes,
+        lookup: { code: comm.lookup.code, state: comm.lookup.state, user: comm.lookup.user, msg: comm.lookup.msg },
+        inviteRef: comm.inviteRef, frTarget: comm.frTarget, frView: comm.frView, routePick: comm.routePick, busy: comm.busy,
+        lastPingViewed: comm.lastPingViewed
+      };
+    },
+    communityReload: function () { return loadCommunity(true); },
+    openMy: function () { handleBottomTab('my'); return true; },
+    toggleLike: function (cid) { toggleCommentLike(cid); return true; },
+    endorse: function (uid) { endorseAuthor(uid); return true; },
     search: function (q) { $('searchInput').value = q; updateSearchClear(); renderSearchDrop(q); return searchResults.map(function (e) { return e.label; }); },
     signalCode: function (raw) { return extractSignalCode(raw); },
     jumpSignalCode: function (id) { return jumpToSignalCode(id); },
