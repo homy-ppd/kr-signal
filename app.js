@@ -4611,6 +4611,14 @@
   var TICKET_FULL_COLS = 'ticket_no,ticket_type,description,signal_id,region,status,created_at,updated_at,admin_reply,admin_replied_at,user_reply_read_at';
   var TICKET_BASE_COLS = 'ticket_no,ticket_type,description,signal_id,region,status,created_at';
   var TICKET_TYPES = ['신호 위치·누락', '시간 오차', 'API 잠금 신호 오류', '댓글·악용 신고', '기능 건의'];
+  /* 쿠폰 교환소의 ‘동네 가게·카페 제휴·협찬 문의’ → 기존 문의/제보(support_tickets) 폼을 프리필로 연다.
+     · DB 스키마 변경 0: ticket_type 은 기존 check 제약 5종 중 '기능 건의'를 쓰고, 설명 맨 앞에 '[제휴·협찬 문의] '를 붙여 구분한다.
+     · 자동 제출 0: 폼만 채워 열고, 사용자가 ‘접수하기’를 눌러야 접수된다. */
+  var PARTNER_TICKET_PREFIX = '[제휴·협찬 문의] ';
+  var PARTNER_TICKET_TYPE = '기능 건의';
+  var TICKET_DESC_PLACEHOLDER = '예: 이 교차로 신호등이 지도에 없어요';
+  var ticketPartnerMode = false;   // 지금 열린 문의 폼이 제휴·협찬 문의 프리필인지
+  var partnerAfterLogin = false;   // 로그인 모달 게이트를 거친 뒤 로그인에 성공하면 문의 폼을 이어서 연다
   var TICKET_STATUS = {
     open: { cls: 'open', label: '접수' },
     in_review: { cls: 'review', label: '처리 중' },
@@ -7808,14 +7816,44 @@
   }
 
   function openTicketForm(prefill, descText) {
+    ticketPartnerMode = false;
+    partnerAfterLogin = false;
     $('assistTicket').hidden = false;
     $('asTicketMsg').hidden = true;
+    setText($('asTicketTitle'), '오류·수정 문의');
     var it = selectedId ? itemById[selectedId] : null;
     var r = it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null);
     $('asTicketCtx').textContent = it ? ('대상: ' + it.id + ' · ' + (r ? r.label.replace(' (실시간 데모)', '') : '')) : ('대상: 선택한 신호 없음' + (r ? ' · ' + r.label.replace(' (실시간 데모)', '') : ''));
     if (prefill) $('asTicketType').value = prefill;
+    $('asTicketDesc').placeholder = TICKET_DESC_PLACEHOLDER;
     if (descText != null) $('asTicketDesc').value = String(descText).slice(0, 120);
+    else if ($('asTicketDesc').value.indexOf(PARTNER_TICKET_PREFIX.trim()) === 0) $('asTicketDesc').value = '';   // 제휴·협찬 문의 프리필이 남아 있으면 지운다
     $('asTicketDesc').focus();
+  }
+  /* 쿠폰 교환소 → ‘제휴·협찬 문의 남기기’
+     · 비로그인 접수는 기기에만 남아 운영자에게 전달되지 않으므로 기존 로그인 모달 게이트(requireLoginForEdit)를 쓴다.
+     · 로그인에 성공하면 닫혀 버리지 않고 제휴·협찬 문의 폼을 이어서 열어 준다. */
+  function openPartnerInquiry() {
+    if (!requireLoginForEdit('제휴·협찬 문의는 로그인 후 접수할 수 있어요')) { partnerAfterLogin = true; return; }
+    openPartnerTicketForm();
+  }
+  function openPartnerTicketForm() {
+    openAssist();
+    var f = $('assistTicket'); if (!f) return;
+    ticketPartnerMode = true;
+    partnerAfterLogin = false;
+    f.hidden = false;
+    $('asTicketMsg').hidden = true;
+    setText($('asTicketTitle'), '제휴·협찬 문의');
+    $('asTicketCtx').textContent = '대상: 동네 가게·카페 제휴·협찬 문의 (특정 신호와 무관)';
+    $('asTicketType').value = PARTNER_TICKET_TYPE;
+    var desc = $('asTicketDesc');
+    desc.value = PARTNER_TICKET_PREFIX;
+    desc.placeholder = '동네·가게 이름과 협찬·제휴 내용을 적어 주세요 (전화번호·이메일은 적지 않아요)';
+    desc.focus();
+    try { desc.setSelectionRange(desc.value.length, desc.value.length); } catch (e) {}
+    if (f.scrollIntoView) { try { f.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+    toast('제휴·협찬 문의 폼을 채워 두었어요 · 내용을 확인하고 접수하기를 눌러 주세요');
   }
   var ticketBusy = false;
   function finishTicket(t, outcome, err) {
@@ -7841,6 +7879,7 @@
     $('assistTicket').hidden = true;
     $('asTicketDesc').value = '';
     $('asTicketMsg').hidden = true;
+    ticketPartnerMode = false;
     var card = ce('div', 'ticket-card');
     var tcTop = ce('div', 'tc-head');
     tcTop.appendChild(ce('b', '', t.no));
@@ -7865,10 +7904,16 @@
   }
   function submitTicket(e) {
     if (e && e.preventDefault) e.preventDefault();
-    var type = $('asTicketType').value;
+    /* 제휴·협찬 문의는 유형을 기존 5종 중 '기능 건의'로 고정한다(DB check 제약 그대로 · 스키마 변경 0) */
+    var type = ticketPartnerMode ? PARTNER_TICKET_TYPE : $('asTicketType').value;
     var desc = $('asTicketDesc').value.trim();
     var msg = $('asTicketMsg');
     if (desc.length < 3) { msg.hidden = false; msg.textContent = '설명을 세 글자 이상 적어 주세요.'; return; }
+    if (ticketPartnerMode) {
+      var pTag = PARTNER_TICKET_PREFIX.trim();
+      if (desc.indexOf(pTag) !== 0) { msg.hidden = false; msg.textContent = pTag + ' 표시는 그대로 두고 뒤에 내용을 적어 주세요.'; return; }
+      if (desc.slice(pTag.length).trim().length < 5) { msg.hidden = false; msg.textContent = '가게 이름·동네와 원하는 협찬·제휴 내용을 5자 이상 적어 주세요.'; return; }
+    }
     var chk = moderateText(desc, { maxLen: 120 });
     if (!chk.ok && !/두 글자 이상/.test(chk.reason)) { msg.hidden = false; msg.textContent = chk.reason; return; }
     if (ticketBusy) return;
@@ -7877,8 +7922,8 @@
     var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     for (var i = 0; i < 4; i++) rand += chars.charAt(Math.floor(Math.random() * chars.length));
     var no = 'KR-' + fmtDateYmd(now) + '-' + rand;
-    var it = selectedId ? itemById[selectedId] : null;
-    var r = it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null);
+    var it = (!ticketPartnerMode && selectedId) ? itemById[selectedId] : null;
+    var r = !ticketPartnerMode ? (it ? REGION_BY_CODE[it.region] : (focusCode ? REGION_BY_CODE[focusCode] : null)) : null;
     var t = {
       no: no, type: type, desc: desc, signalId: it ? it.id : '', region: r ? r.label.replace(' (실시간 데모)', '') : '',
       createdAt: now.toISOString(), status: '접수(로컬)'
@@ -8261,6 +8306,7 @@
   }
   function closeLoginModal() {
     loginSeq++;
+    partnerAfterLogin = false;
     var m = $('loginModal');
     if (m) m.hidden = true;
     loginBusy = false;
@@ -8309,12 +8355,14 @@
       if (session && session.user) {
         setCloudUser(session.user);
         if (seq !== loginSeq) return;
+        var resumePartner = partnerAfterLogin;   // 제휴·협찬 문의 게이트를 거쳤다면 로그인 후 그 폼을 이어서 연다
         closeLoginModal();
         if (guideMaybeAccountOnboarding(session.user, 420)) {
           toast(loginMode === 'up' ? '회원가입 완료 · 이메일은 비공개예요' : '로그인했어요 · 이메일은 비공개예요');
           return;
         }
         toast('로그인했어요 · 이메일은 비공개예요');
+        if (resumePartner) { openPartnerTicketForm(); return; }
         openProfile();
       } else {
         if (seq !== loginSeq) return;
@@ -8774,7 +8822,7 @@
     });
     $('assistForm').addEventListener('submit', sendAssistantInput);
     $('assistTicket').addEventListener('submit', submitTicket);
-    $('asTicketCancel').addEventListener('click', function () { $('assistTicket').hidden = true; });
+    $('asTicketCancel').addEventListener('click', function () { $('assistTicket').hidden = true; ticketPartnerMode = false; partnerAfterLogin = false; });
 
     // 시트
     $('shShare').addEventListener('click', shareSelected);
@@ -9651,6 +9699,29 @@
     go.addEventListener('click', function () { setShopTab('items'); });
     box.appendChild(go);
     body.appendChild(box);
+
+    /* 동네 가게·카페 제휴·협찬 문의 — 가짜 쿠폰·허위 오픈 일정·개인 연락처 없이 솔직하게 안내하고,
+       기존 문의·제보(support_tickets) 폼을 ‘[제휴·협찬 문의]’ 프리필로 연결한다(자동 제출 없음). */
+    var pt = ce('section', 'sp-partner');
+    pt.id = 'shopPartnerCard';
+    pt.setAttribute('aria-labelledby', 'shopPartnerTitle');
+    pt.appendChild(ce('span', 'sp-partner-badge', '🤝 동네 가게 · 카페 제휴'));
+    var ptH = ce('h3', '', '동네 가게·카페 제휴·협찬 문의');
+    ptH.id = 'shopPartnerTitle';
+    pt.appendChild(ptH);
+    pt.appendChild(ce('p', '', '돈 대신 지역 카페·가게 할인 쿠폰 등 합법 협찬·제휴를 준비 중이에요. (미성년 운영자 서비스로, 정식 제휴 계약·정산은 보호자 확인 후 진행합니다.)'));
+    var ptUl = ce('ul', '');
+    ['아직 확정된 제휴처·쿠폰은 없어요 — 문의를 남겨도 쿠폰이 바로 생기지는 않아요',
+      '확정된 제휴가 생기면 앱 안에서 가장 먼저 알려 드려요',
+      '이메일·전화번호는 받지 않아요 — 답장은 앱 안 ‘내 문의’에서 확인해요'].forEach(function (t) { ptUl.appendChild(ce('li', '', t)); });
+    pt.appendChild(ptUl);
+    pt.appendChild(ce('div', 'sp-partner-note', '🔒 문의는 로그인 후 접수되고, 운영진이 확인해 ‘내 문의’로 답장해요. 가게 이름·동네와 원하는 협찬·제휴 내용만 적어 주세요.'));
+    var ptBtn = ce('button', 'mp-btn primary', '제휴·협찬 문의 남기기');
+    ptBtn.type = 'button';
+    ptBtn.id = 'shopCouponPartnerGo';
+    ptBtn.addEventListener('click', function () { openPartnerInquiry(); });
+    pt.appendChild(ptBtn);
+    body.appendChild(pt);
   }
 
   /* ── 우리 동네 정복률: 지금 지도에 불러온 시군구 샤드의 신호(보행신호 대상) 중 실측·실시간으로 확인된 비율 ── */
